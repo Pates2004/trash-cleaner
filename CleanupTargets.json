@@ -1,0 +1,31 @@
+{
+  "DefaultAgeDays": 7,
+  "AgeOptions": [
+    { "Days": 0, "Label": "Bez progu wieku" },
+    { "Days": 1, "Label": "Co najmniej 1 dzień" },
+    { "Days": 3, "Label": "Co najmniej 3 dni" },
+    { "Days": 7, "Label": "Co najmniej 7 dni" },
+    { "Days": 14, "Label": "Co najmniej 14 dni" },
+    { "Days": 30, "Label": "Co najmniej 30 dni" }
+  ],
+  "Targets": [
+  { "Id": "trash", "Label": "work\\Trash na wszystkich dyskach" },
+  { "Id": "userTemp", "Label": "Pliki tymczasowe użytkownika" },
+  { "Id": "windowsTemp", "Label": "Pliki tymczasowe Windows" },
+  { "Id": "updateDownloads", "Label": "Pobrane pliki Windows Update" },
+  { "Id": "shaderCache", "Label": "Pamięć podręczna modułów cieniujących DirectX" },
+  { "Id": "errorReports", "Label": "Archiwalne raporty o błędach Windows" },
+  { "Id": "unigram", "Label": "Pamięć podręczna Unigrama" },
+  { "Id": "kodeksik", "Label": "Pamięć podręczna Kodeksika" },
+  { "Id": "firefox", "Label": "Pamięć podręczna Firefoksa" },
+  { "Id": "chrome", "Label": "Pamięć podręczna Google Chrome" },
+  { "Id": "edge", "Label": "Pamięć podręczna Microsoft Edge" },
+  { "Id": "steam", "Label": "Pamięć podręczna przeglądarki Steam" },
+  { "Id": "discord", "Label": "Pamięć podręczna Discorda" },
+  { "Id": "amdShaders", "Label": "Pamięć podręczna shaderów AMD" },
+  { "Id": "pip", "Label": "Pamięć podręczna pip" },
+  { "Id": "npm", "Label": "Pamięć podręczna npm" },
+  { "Id": "nuget", "Label": "Pamięć podręczna HTTP NuGet" },
+  { "Id": "packageTemp", "Label": "Pliki tymczasowe aplikacji ze Sklepu Microsoft" }
+  ]
+}

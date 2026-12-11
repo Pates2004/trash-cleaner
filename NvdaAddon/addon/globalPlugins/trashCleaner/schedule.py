@@ -1,0 +1,178 @@
+import calendar
+from dataclasses import dataclass
+from datetime import datetime
+import json
+import math
+import os
+from pathlib import Path
+import re
+from tempfile import NamedTemporaryFile
+
+
+STARTUP = "startup"
+NEVER = "never"
+STATE_FILE = "schedule.json"
+ADDON_DIR = Path(__file__).resolve().parents[2]
+CATALOG = json.loads((ADDON_DIR / "cleanup-targets.json").read_text(encoding="utf-8"))
+TARGETS = tuple((entry["Id"], entry["Label"]) for entry in CATALOG["Targets"])
+ALL_TARGETS = tuple(key for key, _ in TARGETS)
+AGES = tuple((entry["Days"], entry["Label"]) for entry in CATALOG["AgeOptions"])
+DEFAULT_AGE = CATALOG["DefaultAgeDays"]
+
+
+@dataclass(frozen=True)
+class Interval:
+    key: str
+    label: str
+    seconds: int = 0
+    months: int = 0
+
+    def after(self, timestamp: float) -> float | None:
+        if self.months:
+            local = datetime.fromtimestamp(timestamp)
+            year, month = divmod(local.year * 12 + local.month - 1 + self.months, 12)
+            month += 1
+            day = min(local.day, calendar.monthrange(year, month)[1])
+            return local.replace(year=year, month=month, day=day).timestamp()
+        return timestamp + self.seconds if self.seconds else None
+
+
+INTERVALS = (
+    Interval(NEVER, "Nigdy"),
+    Interval(STARTUP, "Przy każdym uruchomieniu NVDA"),
+    Interval("m1", "Co minutę", 60),
+    *(Interval(f"m{n}", f"Co {n} min", n * 60) for n in (2, 3, 4, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55)),
+    Interval("m60", "Co godzinę", 3600),
+    Interval("m90", "Co półtorej godziny", 5400),
+    Interval("m120", "Co 2 godziny", 7200),
+    Interval("m150", "Co 2 i pół godziny", 9000),
+    *(Interval(f"m{n * 60}", f"Co {n} godz.", n * 3600) for n in (3, 4, 5, 10, 12, 15, 20)),
+    Interval("d1", "Codziennie", 86400),
+    *(Interval(f"d{n}", f"Co {n} dni", n * 86400) for n in (2, 3, 4, 5, 6)),
+    Interval("d7", "Co tydzień", 7 * 86400),
+    Interval("mo1", "Co miesiąc", months=1),
+    *(Interval(f"mo{n}", f"Co {n} mies.", months=n) for n in range(2, 12)),
+    Interval("mo12", "Co rok", months=12),
+)
+BY_KEY = {interval.key: interval for interval in INTERVALS}
+
+
+MODES = (
+    ("all", "Cała zawartość"),
+    ("folders", "Tylko zawartość podfolderów"),
+)
+
+
+@dataclass(frozen=True)
+class CustomFolder:
+    id: str
+    path: str
+    mode: str
+
+    @property
+    def label(self) -> str:
+        return f"{self.path} — {dict(MODES)[self.mode]}"
+
+    @classmethod
+    def read(cls, data) -> "CustomFolder":
+        if not isinstance(data, dict):
+            raise ValueError("Invalid custom folder")
+        key, path, mode = (data.get(field) for field in ("id", "path", "mode"))
+        if (not isinstance(key, str) or not re.fullmatch(r"custom:[0-9a-f]{32}", key)
+                or not isinstance(path, str) or not re.match(r"[A-Za-z]:[\\/].", path)
+                or not isinstance(mode, str) or mode not in dict(MODES)):
+            raise ValueError("Invalid custom folder")
+        return cls(key, path, mode)
+
+    def to_json(self) -> dict:
+        return {"id": self.id, "path": self.path, "mode": self.mode}
+
+
+@dataclass(frozen=True)
+class Selection:
+    targets: tuple[str, ...] = ALL_TARGETS
+    age_days: int = DEFAULT_AGE
+
+    @classmethod
+    def read(cls, data, available=ALL_TARGETS) -> "Selection":
+        if not isinstance(data, dict):
+            raise ValueError("Invalid cleanup selection")
+        selected = data.get("targets", list(ALL_TARGETS))
+        if not isinstance(selected, list) or not all(isinstance(item, str) for item in selected):
+            raise ValueError("Invalid cleanup targets")
+        if not set(selected).issubset(set(ALL_TARGETS) | set(available)):
+            raise ValueError("Unknown cleanup targets")
+        age_days = data.get("ageDays", DEFAULT_AGE)
+        if type(age_days) is not int or age_days not in {days for days, _ in AGES}:
+            raise ValueError("Invalid minimum age")
+        return cls(tuple(key for key in available if key in selected), age_days)
+
+    def to_json(self) -> dict:
+        return {"targets": self.targets, "ageDays": self.age_days}
+
+
+@dataclass(frozen=True)
+class Schedule:
+    key: str
+    due: float | None = None
+    manual: Selection = Selection()
+    automatic: Selection = Selection()
+    custom: tuple[CustomFolder, ...] = ()
+    hidden: tuple[str, ...] = ()
+
+    @classmethod
+    def starting_at(cls, key: str, now: float,
+                    manual: Selection, automatic: Selection,
+                    custom: tuple[CustomFolder, ...] = (), hidden: tuple[str, ...] = ()) -> "Schedule":
+        return cls(key, BY_KEY[key].after(now), manual, automatic, custom, hidden)
+
+    @classmethod
+    def read(cls, path: Path) -> "Schedule":
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return cls(NEVER)
+        if not isinstance(data, dict) or not isinstance(data.get("interval"), str):
+            raise ValueError("Invalid schedule format")
+        key = data["interval"]
+        if key not in BY_KEY:
+            raise ValueError("Invalid schedule interval")
+        due = data.get("due")
+        stored_custom = data.get("customFolders", [])
+        stored_hidden = data.get("hiddenTargets", [])
+        if not isinstance(stored_custom, list) or not isinstance(stored_hidden, list):
+            raise ValueError("Invalid cleanup catalog")
+        custom = tuple(CustomFolder.read(item) for item in stored_custom)
+        if (len({item.id for item in custom}) != len(custom)
+                or len({item.path.casefold() for item in custom}) != len(custom)):
+            raise ValueError("Repeated custom folders")
+        if not all(isinstance(item, str) and item in ALL_TARGETS for item in stored_hidden):
+            raise ValueError("Invalid hidden targets")
+        hidden = tuple(key for key in ALL_TARGETS if key in stored_hidden)
+        available = tuple(key for key in ALL_TARGETS if key not in hidden) + tuple(item.id for item in custom)
+        legacy = {"targets": data.get("targets", list(ALL_TARGETS))}
+        manual = Selection.read(data.get("manual", legacy), available)
+        automatic = Selection.read(data.get("automatic", legacy), available)
+        if key in (STARTUP, NEVER):
+            return cls(key, manual=manual, automatic=automatic, custom=custom, hidden=hidden)
+        if type(due) not in (int, float) or not 0 < due < 253402300800 or not math.isfinite(due):
+            raise ValueError("Invalid schedule deadline")
+        return cls(key, due, manual, automatic, custom, hidden)
+
+    def write(self, path: Path) -> None:
+        temporary = None
+        try:
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
+                temporary = Path(file.name)
+                json.dump({
+                    "interval": self.key,
+                    "due": self.due,
+                    "manual": self.manual.to_json(),
+                    "automatic": self.automatic.to_json(),
+                    "customFolders": [folder.to_json() for folder in self.custom],
+                    "hiddenTargets": self.hidden,
+                }, file)
+            os.replace(temporary, path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)

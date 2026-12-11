@@ -1,0 +1,9 @@
+/Installfiles/
+/AGENTS.md
+/AGENTS.override.md
+bin/
+obj/
+__pycache__/
+*.py[cod]
+cleanup-settings.json
+schedule.json
