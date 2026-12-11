@@ -31,7 +31,9 @@ internal sealed class MainForm : Form
     }
 
     internal MainForm(Func<IEnumerable<string>> readyDrives, string preferencesPath)
-        : this(selected => selected.Targets.Contains("trash") ? CleanupTargets.TrashOnDrives(readyDrives()) : [], preferencesPath)
+        : this(selected => selected.Targets.Contains("trash")
+            || CleanupTargets.FactoryOptions().Any(option => option.Categories.Contains("trash") && selected.Targets.Contains(option.Id))
+            ? CleanupTargets.TrashOnDrives(readyDrives()) : [], preferencesPath)
     {
     }
 

@@ -13,7 +13,8 @@ internal static class EngineProgram
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
     private static readonly JsonSerializerOptions RequestOptions = new(JsonSerializerDefaults.Web);
-    private sealed record CleanupRequest(string[] Targets, int MinimumAgeDays, CustomFolder[]? CustomFolders);
+    private sealed record CleanupRequest(string[] Targets, int MinimumAgeDays, CustomFolder[]? CustomFolders,
+        string[]? Exclusions, string[]? HiddenTargets);
 
     private static int Main(string[] args)
     {
@@ -27,6 +28,16 @@ internal static class EngineProgram
         CleanupSelection selected;
         try
         {
+            if (args is ["--catalog"])
+            {
+                Send(output, CleanupTargets.FactoryOptions());
+                return 0;
+            }
+            if (args is ["--validate-exclusion"])
+            {
+                Send(output, new { Path = CleanupExclusions.Normalize(ReadJson<string>(input)) });
+                return 0;
+            }
             if (args is ["--validate-folder"])
             {
                 string path = Cleaner.ValidateCustomFolder(ReadJson<CustomFolder>(input));
@@ -35,7 +46,7 @@ internal static class EngineProgram
             }
             selected = args switch
             {
-                [] => new(CleanupTargets.All(), CleanupTargets.DefaultAgeDays),
+                [] => new(CleanupTargets.Defaults(), CleanupTargets.DefaultAgeDays),
                 ["--request"] => ReadRequest(input),
                 ["--targets", string ids] => new(ParseTargets(ids), CleanupTargets.DefaultAgeDays),
                 ["--targets", string ids, "--min-age", string age]
@@ -59,7 +70,12 @@ internal static class EngineProgram
         CleanupRequest payload = ReadJson<CleanupRequest>(input);
         CustomFolder[] folders = CleanupTargets.ReadCustomFolders(payload.CustomFolders);
         return new(CleanupTargets.Parse(payload.Targets ?? throw new InvalidDataException("Brak listy miejsc czyszczenia."), folders),
-            CleanupTargets.ValidateAge(payload.MinimumAgeDays)) { CustomFolders = folders };
+            CleanupTargets.ValidateAge(payload.MinimumAgeDays))
+        {
+            CustomFolders = folders,
+            Exclusions = CleanupExclusions.Read(payload.Exclusions),
+            HiddenTargets = CleanupTargets.Parse(payload.HiddenTargets ?? [])
+        };
     }
 
     private static T ReadJson<T>(TextReader input) where T : class =>

@@ -21,13 +21,15 @@ Obie paczki są w [wydaniach GitHub](https://github.com/Pates2004/trash-cleaner/
 
 ## Miejsca i reguły czyszczenia
 
-- **`work\Trash` na dostępnych dyskach.** Czyści zawartość bezpośrednich podfolderów. Przykładowo usuwa `D:\work\Trash\mama\stary.txt`, zachowując `D:\work\Trash\mama` oraz pliki leżące bezpośrednio w `D:\work\Trash`.
-- **Temp i pamięci podręczne.** Lista zawiera między innymi Temp użytkownika i Windows, `TempState` aplikacji ze Sklepu Microsoft, pobrane pakiety Windows Update oraz rozpoznane pamięci Unigrama, Kodeksika, Firefoksa, Chrome, Edge, Steam, Discorda i NuGet. Minimalny wiek elementów wynosi domyślnie 7 dni. Dostępny jest wybór **Bez progu wieku**. Aktywne aplikacje lub usługi mogą wstrzymać część czyszczenia.
+- **`C:\work\Trash` i `D:\work\Trash`.** Są osobnymi pozycjami i domyślnie są odznaczone. Czyszczą zawartość bezpośrednich podfolderów. Przykładowo usuwają `D:\work\Trash\mama\stary.txt`, zachowując `D:\work\Trash\mama` oraz pliki leżące bezpośrednio w `D:\work\Trash`. Katalog na innym dysku możesz dodać jako własny.
+- **Temp i pamięci podręczne.** Każda pozycja pokazuje konkretną ścieżkę. Fabrycznie zaznaczone są standardowe miejsca Windows, w tym Temp użytkownika i systemu, `TempState` aplikacji pakietowych i pobrane pakiety Windows Update. Opcje takie jak `C:\Temp` oraz rozpoznane pamięci Unigrama, Kodeksika, Firefoksa, Chrome, Edge, Steam, Discorda i NuGet można włączyć osobno. Minimalny wiek elementów wynosi domyślnie 7 dni. Dostępny jest wybór **Bez progu wieku**. Aktywne aplikacje lub usługi mogą wstrzymać część czyszczenia.
 - **Własne foldery.** W ustawieniach wybierz **Dodaj folder…**. **Cała zawartość** obejmuje pliki i wszystkie podfoldery w środku. **Tylko zawartość podfolderów** działa tak jak opcja `work\Trash`. Oba tryby zachowują sam wybrany folder. Własne foldery i `work\Trash` są czyszczone bez progu wieku.
 
-Na liście użyj strzałek i spacji, aby zmienić zaznaczenie. Delete usuwa wskazaną pozycję z ustawień. **Usuń wszystkie** opróżnia listę, a **Przywróć fabryczne** zastępuje ją zaznaczonymi pozycjami fabrycznymi. W NVDA obie listy dzielą pozycje, a ich zaznaczenia są niezależne. Nowy własny folder jest zaznaczony dla skrótów.
+Na liście użyj strzałek i spacji, aby zmienić zaznaczenie. Delete usuwa wskazaną pozycję z ustawień. **Usuń wszystkie** opróżnia listę, a **Przywróć fabryczne** odtwarza listę i domyślne zaznaczenia. W NVDA obie listy dzielą pozycje, a ich zaznaczenia są niezależne. Nowy własny folder jest zaznaczony dla skrótów.
 
-Czyszczenie usuwa dane trwale. Silnik pomija dowiązania i inne punkty ponownej analizy. Podsumowanie podaje łączne liczby i rozmiar, a pole szczegółów zawiera rozbicie na lokalizacje i uwagi.
+W **Wyjątkach…** wpisz ścieżkę lub użyj przycisku wyboru pliku albo folderu. Przykładowo dodaj `C:\krowa\krowa.txt` i `C:\krowa\wielka krowa`, żeby zachować plik oraz cały podfolder podczas czyszczenia `C:\krowa`. Wyjątki obowiązują przy czyszczeniu ręcznym i automatycznym.
+
+Czyszczenie usuwa dane trwale. Silnik pomija brakujące lokalizacje oraz dowiązania i inne punkty ponownej analizy. Jeśli plan jest pusty, wyświetla „Brak rzeczy do usunięcia”. Podsumowanie podaje łączne liczby i rozmiar, a pole szczegółów zawiera rozbicie na lokalizacje i uwagi.
 
 ## Kompilacja ze źródeł
 

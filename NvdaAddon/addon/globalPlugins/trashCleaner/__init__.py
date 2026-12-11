@@ -14,8 +14,11 @@ from scriptHandler import script
 import ui
 import wx
 
-from .operation import Operation, validate_folder
-from .schedule import AGES, ALL_TARGETS, INTERVALS, MODES, NEVER, STARTUP, STATE_FILE, TARGETS, CustomFolder, Schedule, Selection
+from .operation import Operation, read_catalog, request_engine, validate_folder
+from .schedule import (
+    AGES, ALL_TARGETS, DEFAULT_TARGETS, INTERVALS, MODES, NEVER, STARTUP, STATE_FILE, TARGETS,
+    CustomFolder, Schedule, Selection, is_location_id,
+)
 
 
 TITLE = "Trash cleaner"
@@ -32,6 +35,15 @@ class TrashCleanerSettings(settingsDialogs.SettingsPanel):
         helper = guiHelper.BoxSizerHelper(self, sizer=settingsSizer)
         self.custom = list(self.plugin.schedule.custom)
         self.hidden = set(self.plugin.schedule.hidden)
+        self.exclusions = self.plugin.schedule.exclusions
+        try:
+            self.factory = read_catalog(ENGINE)
+        except (OSError, ValueError):
+            log.exception("Trash cleaner could not get individual cleanup paths")
+            self.factory = [(key, label, (key,)) for key, label in TARGETS]
+            wx.CallAfter(ui.message, "Nie udało się odczytać szczegółowych ścieżek czyszczenia.")
+        self.categories = {key: groups for key, _, groups in self.factory}
+        self.unavailable = {}
         self.options = self.catalog()
         self.interval = helper.addLabeledControl(
             "Automatyczne &czyszczenie", wx.Choice, choices=[item.label for item in INTERVALS],
@@ -54,11 +66,13 @@ class TrashCleanerSettings(settingsDialogs.SettingsPanel):
         actions = wx.BoxSizer(wx.HORIZONTAL)
         self.remove_all = self.add_action(actions, "Usuń w&szystkie", lambda event: self.replace_catalog(False))
         self.add_action(actions, "Przywróć &fabryczne", lambda event: self.replace_catalog(True))
+        self.add_action(actions, "W&yjątki…", lambda event: self.edit_exclusions())
         helper.addItem(actions)
         self.update_actions()
 
     def catalog(self):
-        return [(key, label) for key, label in TARGETS if key not in self.hidden] + [
+        return [(key, label) for key, label, groups in self.factory
+                if key not in self.hidden and not all(group in self.hidden for group in groups)] + [
             (folder.id, folder.label) for folder in self.custom
         ]
 
@@ -71,9 +85,11 @@ class TrashCleanerSettings(settingsDialogs.SettingsPanel):
     def add_target_controls(self, helper, label, scope, selection):
         target_list = helper.addLabeledControl(
             label, nvdaControls.CustomCheckListBox, choices=[label for _, label in self.options],
-            size=self.FromDIP(wx.Size(-1, 105)),
+            size=self.FromDIP(wx.Size(-1, 105)), style=wx.LB_HSCROLL,
         )
-        target_list.CheckedItems = [index for index, (key, _) in enumerate(self.options) if key in selection.targets]
+        self.unavailable[target_list] = tuple(key for key in selection.targets
+                                              if is_location_id(key) and key not in self.categories)
+        target_list.CheckedItems = self.checked_indices(selection.targets)
         if self.options:
             target_list.Select(0)
         target_list.Bind(wx.EVT_SET_FOCUS, lambda event: self.on_selection(event, target_list))
@@ -102,9 +118,14 @@ class TrashCleanerSettings(settingsDialogs.SettingsPanel):
     def read_selection(self, controls):
         target_list, age = controls
         return Selection(
-            tuple(key for index, (key, _) in enumerate(self.options) if target_list.IsChecked(index)),
+            tuple(key for index, (key, _) in enumerate(self.options) if target_list.IsChecked(index))
+            + self.unavailable[target_list],
             AGES[age.GetSelection()][0],
         )
+
+    def checked_indices(self, selected):
+        return [index for index, (key, _) in enumerate(self.options)
+                if key in selected or any(group in selected for group in self.categories.get(key, ()))]
 
     def on_selection(self, event, target_list):
         self.active_list = target_list
@@ -134,7 +155,7 @@ class TrashCleanerSettings(settingsDialogs.SettingsPanel):
         ):
             selection = target_list.GetSelection()
             target_list.Set([label for _, label in self.options])
-            target_list.CheckedItems = [index for index, (key, _) in enumerate(self.options) if key in checked]
+            target_list.CheckedItems = self.checked_indices(checked)
             if self.options:
                 index = next((index for index, (key, _) in enumerate(self.options) if key == select_key),
                              max(0, min(selection, len(self.options) - 1)))
@@ -159,6 +180,11 @@ class TrashCleanerSettings(settingsDialogs.SettingsPanel):
             self.custom[self.custom.index(current)] = folder
         self.refresh_catalog(manual, automatic, folder.id)
 
+    def edit_exclusions(self):
+        with ExclusionsDialog(self, self.exclusions) as dialog:
+            if dialog.ShowModal() == wx.ID_OK:
+                self.exclusions = tuple(dialog.exclusions.GetStrings())
+
     def remove_selected(self, target_list):
         index = target_list.GetSelection()
         if not 0 <= index < len(self.options):
@@ -166,7 +192,7 @@ class TrashCleanerSettings(settingsDialogs.SettingsPanel):
         self.active_list = target_list
         key, label = self.options[index]
         manual, automatic = self.selections()
-        if key in ALL_TARGETS:
+        if key in self.categories:
             self.hidden.add(key)
         else:
             self.custom = [folder for folder in self.custom if folder.id != key]
@@ -174,14 +200,15 @@ class TrashCleanerSettings(settingsDialogs.SettingsPanel):
         ui.message(f"Usunięto z list czyszczenia. {label}")
 
     def replace_catalog(self, restore):
-        question = ("Przywrócić i zaznaczyć wszystkie fabryczne pozycje na obu listach "
+        question = ("Przywrócić fabryczne pozycje i zaznaczenia na obu listach "
                     "oraz usunąć własne foldery z ustawień?" if restore
                     else "Usunąć wszystkie pozycje z obu list czyszczenia?")
         if wx.MessageBox(question, TITLE, wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, self) != wx.YES:
             return
         self.custom.clear()
+        self.unavailable = {target_list: () for target_list in self.unavailable}
         self.hidden = set() if restore else set(ALL_TARGETS)
-        checked = set(ALL_TARGETS) if restore else set()
+        checked = set(DEFAULT_TARGETS) if restore else set()
         self.refresh_catalog(checked, checked)
         ui.message("Przywrócono pozycje fabryczne." if restore else "Usunięto wszystkie pozycje z list.")
 
@@ -193,11 +220,85 @@ class TrashCleanerSettings(settingsDialogs.SettingsPanel):
             plugin.save_settings(
                 INTERVALS[self.interval.GetSelection()].key,
                 self.read_selection(self.manual_controls), self.read_selection(self.automatic_controls),
-                tuple(self.custom), tuple(key for key in ALL_TARGETS if key in self.hidden),
+                tuple(self.custom), tuple(sorted(self.hidden)), self.exclusions,
             )
         except OSError:
             log.exception("Trash cleaner could not save the schedule")
             wx.MessageBox("Nie udało się zapisać harmonogramu Trash cleaner.", TITLE, wx.OK | wx.ICON_ERROR, self)
+
+
+class ExclusionsDialog(wx.Dialog):
+    def __init__(self, parent, exclusions):
+        super().__init__(parent, title="Wyjątki czyszczenia")
+        helper = guiHelper.BoxSizerHelper(self, orientation=wx.VERTICAL)
+        self.exclusions = helper.addLabeledControl("Wykluczone pliki i &foldery", wx.ListBox, choices=list(exclusions),
+                                                    size=self.FromDIP(wx.Size(525, 140)), style=wx.LB_HSCROLL)
+        self.path = helper.addLabeledControl("Ś&cieżka wyjątku", wx.TextCtrl, style=wx.TE_PROCESS_ENTER)
+        self.path.Bind(wx.EVT_TEXT_ENTER, self.on_add)
+        self.exclusions.Bind(wx.EVT_KEY_DOWN, self.on_key)
+        actions = wx.BoxSizer(wx.HORIZONTAL)
+        for label, callback in (
+            ("&Dodaj ścieżkę", self.on_add), ("Wybierz &plik…", self.on_file),
+            ("Wybierz fol&der…", self.on_folder), ("Usuń &wyjątek", self.on_remove),
+        ):
+            button = wx.Button(self, label=label)
+            button.Bind(wx.EVT_BUTTON, callback)
+            actions.Add(button, flag=wx.RIGHT, border=6)
+        helper.addItem(actions)
+        buttons = self.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL)
+        save = wx.FindWindowById(wx.ID_OK, self)
+        save.SetLabel("&Zapisz wyjątki")
+        save.Bind(wx.EVT_BUTTON, lambda event: self.EndModal(wx.ID_OK))
+        wx.FindWindowById(wx.ID_CANCEL, self).SetLabel("&Anuluj")
+        helper.addItem(buttons)
+        layout = wx.BoxSizer(wx.VERTICAL)
+        layout.Add(helper.sizer, proportion=1, flag=wx.EXPAND | wx.ALL, border=10)
+        self.SetSizerAndFit(layout)
+        self.CentreOnParent()
+        self.path.SetFocus()
+
+    def on_add(self, event):
+        self.add_path(self.path.GetValue().strip())
+
+    def on_file(self, event):
+        with wx.FileDialog(self, "Wybierz pliki", style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST | wx.FD_MULTIPLE) as picker:
+            if picker.ShowModal() == wx.ID_OK:
+                for path in picker.GetPaths():
+                    self.add_path(path)
+
+    def on_folder(self, event):
+        with wx.DirDialog(self, "Wybierz folder", style=wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST) as picker:
+            if picker.ShowModal() == wx.ID_OK:
+                self.add_path(picker.GetPath())
+
+    def add_path(self, path):
+        try:
+            canonical = request_engine(ENGINE, "--validate-exclusion", path)["Path"]
+        except (OSError, ValueError, KeyError) as error:
+            wx.MessageBox(str(error), TITLE, wx.OK | wx.ICON_ERROR, self)
+            self.path.SetFocus()
+            return
+        index = next((index for index, entry in enumerate(self.exclusions.GetStrings())
+                      if entry.casefold() == canonical.casefold()), None)
+        if index is None:
+            index = self.exclusions.Append(canonical)
+        self.exclusions.SetSelection(index)
+        self.path.Clear()
+        self.exclusions.SetFocus()
+
+    def on_key(self, event):
+        if event.GetKeyCode() == wx.WXK_DELETE and event.GetModifiers() == wx.MOD_NONE:
+            self.on_remove(event)
+        else:
+            event.Skip()
+
+    def on_remove(self, event):
+        index = self.exclusions.GetSelection()
+        if index != wx.NOT_FOUND:
+            self.exclusions.Delete(index)
+            if self.exclusions.GetCount():
+                self.exclusions.SetSelection(min(index, self.exclusions.GetCount() - 1))
+            self.exclusions.SetFocus()
 
 
 class CustomFolderDialog(wx.Dialog):
@@ -216,10 +317,10 @@ class CustomFolderDialog(wx.Dialog):
         self.mode = helper.addLabeledControl("&Tryb czyszczenia", wx.Choice, choices=[label for _, label in MODES])
         self.mode.SetSelection(0 if current and current.mode == "all" else 1)
         buttons = self.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL)
-        save = self.FindWindowById(wx.ID_OK)
+        save = wx.FindWindowById(wx.ID_OK, self)
         save.SetLabel("&Zapisz folder")
         save.Bind(wx.EVT_BUTTON, self.on_save)
-        self.FindWindowById(wx.ID_CANCEL).SetLabel("&Anuluj")
+        wx.FindWindowById(wx.ID_CANCEL, self).SetLabel("&Anuluj")
         helper.addItem(buttons)
         sizer.Add(helper.sizer, proportion=1, flag=wx.ALL | wx.EXPAND, border=10)
         self.SetSizerAndFit(sizer)
@@ -332,12 +433,14 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
         super().terminate()
 
     def save_settings(self, key: str, manual: Selection, automatic: Selection,
-                      custom: tuple[CustomFolder, ...] = (), hidden: tuple[str, ...] = ()) -> None:
+                      custom: tuple[CustomFolder, ...] = (), hidden: tuple[str, ...] = (),
+                      exclusions: tuple[str, ...] = ()) -> None:
         interval_changed = key != self.schedule.key
         if interval_changed:
-            schedule = Schedule.starting_at(key, time.time(), manual, automatic, custom, hidden)
+            schedule = Schedule.starting_at(key, time.time(), manual, automatic, custom, hidden, exclusions)
         else:
-            schedule = replace(self.schedule, manual=manual, automatic=automatic, custom=custom, hidden=hidden)
+            schedule = replace(self.schedule, manual=manual, automatic=automatic, custom=custom, hidden=hidden,
+                               exclusions=exclusions)
         if schedule == self.schedule:
             try:
                 if Schedule.read(SCHEDULE_PATH) == schedule:
@@ -387,6 +490,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             next_schedule = Schedule.starting_at(
                 self.schedule.key, now, self.schedule.manual, self.schedule.automatic,
                 self.schedule.custom, self.schedule.hidden,
+                self.schedule.exclusions,
             )
             try:
                 next_schedule.write(SCHEDULE_PATH)
@@ -430,6 +534,8 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             lambda *args: wx.CallAfter(self._show_preview, *args),
             lambda *args: wx.CallAfter(self._on_finished, *args),
             custom=self.schedule.custom,
+            exclusions=self.schedule.exclusions,
+            hidden=self.schedule.hidden,
         )
         self._operation = operation
         operation.start()

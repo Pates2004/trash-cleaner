@@ -58,7 +58,7 @@ internal static partial class ApplicationCaches
                 foreach (string folder in KodeksikMediaFolders)
                 {
                     yield return CleanupTargets.Cache(api, [accounts[0], folder], guard,
-                        KodeksikMediaFile().IsMatch, $"Kodeksik — lokalna pamięć Telegrama / {folder}");
+                        KodeksikMediaFile().IsMatch, Path.Combine(api, "<konto>", folder));
                 }
             }
         }

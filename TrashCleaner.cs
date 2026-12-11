@@ -38,12 +38,6 @@ internal sealed record DrivePlan(
 internal sealed record ScanResult(List<DrivePlan> Drives, Issues Issues);
 internal sealed record CleanupResult(List<(string Path, Counts Removed)> Drives, Issues Issues);
 
-internal static class TrashLocations
-{
-    internal static string[] ReadyDrives() =>
-        [.. DriveInfo.GetDrives().Where(drive => drive.IsReady).Select(drive => drive.Name).Order()];
-}
-
 internal static class Cleaner
 {
     public static ScanResult Scan(IEnumerable<string> drivePaths) => ScanLocations(CleanupTargets.TrashOnDrives(drivePaths));
@@ -67,8 +61,7 @@ internal static class Cleaner
             }
             catch (Win32Exception error) when (IsMissing(error) || error.NativeErrorCode == 21)
             {
-                if (location.IsCustom)
-                    issues.Add(location.Path, error);
+                // Missing optional roots do not affect the rest of the scan.
             }
             catch (Exception error) when (IsFileError(error))
             {
@@ -81,10 +74,18 @@ internal static class Cleaner
             try
             {
                 using DirectoryChain chain = new(location, anchors);
+                string? physical = location.Exclusions.HasPaths ? DirectoryPath(chain.Last) : null;
+                if (physical is not null && (location.Exclusions.Covers(physical)
+                    || location.Exclusions.Covers(location.PhysicalPath)))
+                    continue;
                 location.EnsureAvailable?.Invoke();
                 Entry root = new(location.Components[^1], anchors[^1], canRemove: false);
-                (Counts total, Counts removable) = ScanTree(root, chain.Last, location, scannedRoots, reservedPaths, issues);
+                (Counts total, Counts removable) = ScanTree(root, chain.Last, location, physical, scannedRoots, reservedPaths, issues);
                 drives.Add(new(location, chain.Metadata, root, total, removable));
+            }
+            catch (Win32Exception error) when (IsMissing(error) || error.NativeErrorCode == 21)
+            {
+                // A drive can disappear between binding and scanning.
             }
             catch (Exception error) when (IsFileError(error))
             {
@@ -102,7 +103,7 @@ internal static class Cleaner
     }
 
     private static (Counts Total, Counts Removable) ScanTree(
-        Entry root, SafeFileHandle trash, CleanupLocation location, HashSet<FileKey> scannedRoots,
+        Entry root, SafeFileHandle trash, CleanupLocation location, string? physicalRoot, HashSet<FileKey> scannedRoots,
         HashSet<string> reservedPaths, Issues issues)
     {
         Tally total = new();
@@ -112,7 +113,7 @@ internal static class Cleaner
         {
             long cutoff = location.MinimumAgeDays == 0 ? long.MaxValue
                 : DateTime.UtcNow.AddDays(-location.MinimumAgeDays).ToFileTimeUtc();
-            pending.Push(new(root, trash, location.Path, ReadDirectory(trash)));
+            pending.Push(new(root, trash, location.Path, physicalRoot, ReadDirectory(trash)));
             while (pending.TryPeek(out ScanFrame? frame))
             {
                 if (frame.Index == frame.Names.Count)
@@ -131,6 +132,12 @@ internal static class Cleaner
                     continue;
 
                 string path = Path.Combine(frame.Path, name);
+                string? physical = frame.Physical is null ? null : Path.Combine(frame.Physical, name);
+                if (physical is not null && location.Exclusions.Contains(physical))
+                {
+                    frame.Entry.CanRemove = false;
+                    continue;
+                }
                 SafeFileHandle? handle = null;
                 try
                 {
@@ -162,7 +169,7 @@ internal static class Cleaner
                         List<(string, bool)> names = ReadDirectory(handle);
                         Entry directory = new(name, metadata, canRemove);
                         frame.Entry.Children!.Add(directory);
-                        pending.Push(new(directory, handle, path, names));
+                        pending.Push(new(directory, handle, path, physical, names));
                         handle = null;
                     }
                     else if (canRemove)
@@ -385,7 +392,7 @@ internal static class Cleaner
     }
 
     private sealed record ScanFrame(
-        Entry Entry, SafeFileHandle Handle, string Path, List<(string Name, bool Directory)> Names)
+        Entry Entry, SafeFileHandle Handle, string Path, string? Physical, List<(string Name, bool Directory)> Names)
     {
         public int Index { get; set; }
     }

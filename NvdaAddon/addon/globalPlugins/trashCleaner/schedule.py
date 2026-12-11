@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import json
 import math
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -16,8 +17,27 @@ ADDON_DIR = Path(__file__).resolve().parents[2]
 CATALOG = json.loads((ADDON_DIR / "cleanup-targets.json").read_text(encoding="utf-8"))
 TARGETS = tuple((entry["Id"], entry["Label"]) for entry in CATALOG["Targets"])
 ALL_TARGETS = tuple(key for key, _ in TARGETS)
+DEFAULT_TARGETS = tuple(entry["Id"] for entry in CATALOG["Targets"] if entry.get("Default"))
 AGES = tuple((entry["Days"], entry["Label"]) for entry in CATALOG["AgeOptions"])
 DEFAULT_AGE = CATALOG["DefaultAgeDays"]
+
+
+def is_location_id(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"loc:[0-9a-f]{64}", value) is not None
+
+
+def read_exclusions(values) -> tuple[str, ...]:
+    if not isinstance(values, list):
+        raise ValueError("Invalid exceptions")
+    paths = {}
+    for path in values:
+        if not isinstance(path, str) or not re.fullmatch(r'[A-Za-z]:[\\/][^<>:"|?*\x00-\x1f]+', path):
+            raise ValueError("Invalid exception path")
+        absolute = ntpath.normpath(path)
+        if len(absolute) <= 3:
+            raise ValueError("An exception must be inside a drive")
+        paths.setdefault(absolute.casefold(), absolute)
+    return tuple(paths.values())
 
 
 @dataclass(frozen=True)
@@ -90,22 +110,22 @@ class CustomFolder:
 
 @dataclass(frozen=True)
 class Selection:
-    targets: tuple[str, ...] = ALL_TARGETS
+    targets: tuple[str, ...] = DEFAULT_TARGETS
     age_days: int = DEFAULT_AGE
 
     @classmethod
     def read(cls, data, available=ALL_TARGETS) -> "Selection":
         if not isinstance(data, dict):
             raise ValueError("Invalid cleanup selection")
-        selected = data.get("targets", list(ALL_TARGETS))
+        selected = data.get("targets", list(DEFAULT_TARGETS))
         if not isinstance(selected, list) or not all(isinstance(item, str) for item in selected):
             raise ValueError("Invalid cleanup targets")
-        if not set(selected).issubset(set(ALL_TARGETS) | set(available)):
+        if any(key not in available and not is_location_id(key) for key in selected):
             raise ValueError("Unknown cleanup targets")
         age_days = data.get("ageDays", DEFAULT_AGE)
         if type(age_days) is not int or age_days not in {days for days, _ in AGES}:
             raise ValueError("Invalid minimum age")
-        return cls(tuple(key for key in available if key in selected), age_days)
+        return cls(tuple(dict.fromkeys(selected)), age_days)
 
     def to_json(self) -> dict:
         return {"targets": self.targets, "ageDays": self.age_days}
@@ -119,12 +139,14 @@ class Schedule:
     automatic: Selection = Selection()
     custom: tuple[CustomFolder, ...] = ()
     hidden: tuple[str, ...] = ()
+    exclusions: tuple[str, ...] = ()
 
     @classmethod
     def starting_at(cls, key: str, now: float,
                     manual: Selection, automatic: Selection,
-                    custom: tuple[CustomFolder, ...] = (), hidden: tuple[str, ...] = ()) -> "Schedule":
-        return cls(key, BY_KEY[key].after(now), manual, automatic, custom, hidden)
+                    custom: tuple[CustomFolder, ...] = (), hidden: tuple[str, ...] = (),
+                    exclusions: tuple[str, ...] = ()) -> "Schedule":
+        return cls(key, BY_KEY[key].after(now), manual, automatic, custom, hidden, exclusions)
 
     @classmethod
     def read(cls, path: Path) -> "Schedule":
@@ -146,18 +168,21 @@ class Schedule:
         if (len({item.id for item in custom}) != len(custom)
                 or len({item.path.casefold() for item in custom}) != len(custom)):
             raise ValueError("Repeated custom folders")
-        if not all(isinstance(item, str) and item in ALL_TARGETS for item in stored_hidden):
+        if not all(isinstance(item, str) and (item in ALL_TARGETS or is_location_id(item)) for item in stored_hidden):
             raise ValueError("Invalid hidden targets")
-        hidden = tuple(key for key in ALL_TARGETS if key in stored_hidden)
-        available = tuple(key for key in ALL_TARGETS if key not in hidden) + tuple(item.id for item in custom)
-        legacy = {"targets": data.get("targets", list(ALL_TARGETS))}
+        hidden = tuple(dict.fromkeys(stored_hidden))
+        available = ALL_TARGETS + tuple(item.id for item in custom)
+        legacy = {"targets": data.get("targets", list(DEFAULT_TARGETS))}
         manual = Selection.read(data.get("manual", legacy), available)
         automatic = Selection.read(data.get("automatic", legacy), available)
+        manual = Selection(tuple(key for key in manual.targets if key not in hidden), manual.age_days)
+        automatic = Selection(tuple(key for key in automatic.targets if key not in hidden), automatic.age_days)
+        exclusions = read_exclusions(data.get("exclusions", []))
         if key in (STARTUP, NEVER):
-            return cls(key, manual=manual, automatic=automatic, custom=custom, hidden=hidden)
+            return cls(key, manual=manual, automatic=automatic, custom=custom, hidden=hidden, exclusions=exclusions)
         if type(due) not in (int, float) or not 0 < due < 253402300800 or not math.isfinite(due):
             raise ValueError("Invalid schedule deadline")
-        return cls(key, due, manual, automatic, custom, hidden)
+        return cls(key, due, manual, automatic, custom, hidden, exclusions)
 
     def write(self, path: Path) -> None:
         temporary = None
@@ -171,6 +196,7 @@ class Schedule:
                     "automatic": self.automatic.to_json(),
                     "customFolders": [folder.to_json() for folder in self.custom],
                     "hiddenTargets": self.hidden,
+                    "exclusions": self.exclusions,
                 }, file)
             os.replace(temporary, path)
         finally:

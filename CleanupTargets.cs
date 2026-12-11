@@ -1,22 +1,31 @@
 using System.Text.Json;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace TrashCleaner;
 
-internal sealed record CleanupTarget(string Id, string Label);
+internal sealed record CleanupTarget(string Id, string Label)
+{
+    public string[] Categories { get; init; } = [];
+    public bool Default { get; init; }
+}
 internal sealed record CleanupAgeOption(int Days, string Label);
 internal sealed record CleanupSelection(IReadOnlySet<string> Targets, int MinimumAgeDays)
 {
     public IReadOnlyList<CustomFolder> CustomFolders { get; init; } = [];
     public IReadOnlySet<string> HiddenTargets { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+    public IReadOnlyList<string> Exclusions { get; init; } = [];
 }
 
 internal sealed record CleanupLocation(
     string BasePath, string[] Components, bool PreserveTopFolders, Action? EnsureAvailable = null,
     Func<string, bool>? DirectFileFilter = null, string? DisplayPath = null)
 {
-    public string Path => DisplayPath ?? System.IO.Path.Combine([BasePath, .. Components]);
+    public string PhysicalPath => System.IO.Path.Combine([BasePath, .. Components]);
+    public string Path => DisplayPath ?? PhysicalPath;
     public int MinimumAgeDays { get; init; }
     public bool IsCustom { get; init; }
+    public CleanupExclusions Exclusions { get; init; } = CleanupExclusions.None;
 }
 
 internal static class CleanupTargets
@@ -31,6 +40,8 @@ internal static class CleanupTargets
         ? days : throw new InvalidDataException("Nieprawidłowy minimalny wiek plików.");
 
     public static HashSet<string> All() => Options.Select(option => option.Id).ToHashSet(StringComparer.Ordinal);
+    public static HashSet<string> Defaults() => Options.Where(option => option.Default)
+        .Select(option => option.Id).ToHashSet(StringComparer.Ordinal);
 
     public static HashSet<string> Parse(IEnumerable<string> ids, IEnumerable<CustomFolder>? customFolders = null)
     {
@@ -38,10 +49,14 @@ internal static class CleanupTargets
         HashSet<string> available = All();
         if (customFolders is not null)
             available.UnionWith(customFolders.Select(folder => folder.Id));
-        if (!selected.IsSubsetOf(available))
+        if (selected.Any(id => !available.Contains(id) && !IsLocationId(id)))
             throw new InvalidDataException("W ustawieniach są nieznane pozycje czyszczenia.");
         return selected;
     }
+
+    public static bool IsLocationId(string id) =>
+        id is { Length: 68 } && id.StartsWith("loc:", StringComparison.Ordinal)
+        && id.AsSpan(4).IndexOfAnyExcept("0123456789abcdef") < 0;
 
     public static CustomFolder[] ReadCustomFolders(IEnumerable<CustomFolder>? values)
     {
@@ -52,21 +67,60 @@ internal static class CleanupTargets
         return folders;
     }
 
-    public static IEnumerable<CleanupLocation> Resolve(CleanupSelection selection) =>
-        selection.CustomFolders.Where(folder => selection.Targets.Contains(folder.Id)).Select(folder => folder.Location())
-        .Concat(Resolve(selection.Targets, TrashLocations.ReadyDrives,
-            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-            WindowsUpdateStatus.EnsureStopped, processRunning: null, selection.MinimumAgeDays,
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)))
-        .Concat(ConfiguredUserTemp(selection));
+    private sealed record FactoryLocation(CleanupTarget Option, CleanupLocation Location);
 
-    private static IEnumerable<CleanupLocation> ConfiguredUserTemp(CleanupSelection selection)
+    public static CleanupTarget[] FactoryOptions() => FactoryLocations().Select(entry => entry.Option).ToArray();
+
+    public static IEnumerable<CleanupLocation> Resolve(CleanupSelection selection)
     {
-        if (!selection.Targets.Contains("userTemp"))
-            yield break;
+        CleanupExclusions exclusions = new(selection.Exclusions);
+        foreach (CustomFolder folder in selection.CustomFolders.Where(folder => selection.Targets.Contains(folder.Id)))
+            yield return folder.Location() with { Exclusions = exclusions };
 
+        foreach (FactoryLocation entry in FactoryLocations())
+        {
+            if (!selection.HiddenTargets.Contains(entry.Option.Id)
+                && entry.Option.Categories.Any(category => !selection.HiddenTargets.Contains(category)
+                    && (selection.Targets.Contains(entry.Option.Id) || selection.Targets.Contains(category))))
+                yield return entry.Location with
+                {
+                    MinimumAgeDays = entry.Location.PreserveTopFolders ? 0 : selection.MinimumAgeDays,
+                    Exclusions = exclusions
+                };
+        }
+    }
+
+    private static IEnumerable<FactoryLocation> FactoryLocations()
+    {
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string common = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        Func<IEnumerable<string>> drives = () => [@"C:\", @"D:\"];
+        var candidates = Options.SelectMany(option =>
+        {
+            var one = new HashSet<string>(StringComparer.Ordinal) { option.Id };
+            IEnumerable<CleanupLocation> locations = EnumerateLocations(one, drives, windows, local, common,
+                WindowsUpdateStatus.EnsureStopped, processRunning: null, roaming);
+            if (option.Id == "userTemp")
+                locations = locations.Concat(ConfiguredUserTemp());
+            return locations.Select(location => (option, location));
+        });
+
+        foreach (var group in candidates.GroupBy(item => item.location.PhysicalPath, StringComparer.OrdinalIgnoreCase))
+        {
+            var (category, location) = group.First();
+            string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(group.Key.ToUpperInvariant())));
+            CleanupTarget option = new($"loc:{hash}", $"{category.Label} — {location.Path}")
+            {
+                Categories = [.. group.Select(item => item.option.Id).Distinct(StringComparer.Ordinal)]
+            };
+            yield return new(option, location);
+        }
+    }
+
+    private static IEnumerable<CleanupLocation> ConfiguredUserTemp()
+    {
         foreach (string name in new[] { "TEMP", "TMP" })
         {
             string? path = Environment.GetEnvironmentVariable(name);
@@ -86,7 +140,7 @@ internal static class CleanupTargets
             {
                 continue;
             }
-            yield return temp.Location() with { MinimumAgeDays = selection.MinimumAgeDays };
+            yield return temp.Location();
         }
     }
 
@@ -110,6 +164,9 @@ internal static class CleanupTargets
 
         if (selected.Contains("userTemp") && Absolute(userData) is string user)
             yield return Cache(user, ["Temp"]);
+
+        if (selected.Contains("cTemp"))
+            yield return Cache(@"C:\", ["Temp"]);
 
         if (Absolute(windows) is string system)
         {

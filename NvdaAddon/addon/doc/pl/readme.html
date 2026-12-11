@@ -7,7 +7,7 @@
 <body>
   <h1>Trash cleaner dla NVDA</h1>
   <p>Dodatek wymaga NVDA 2026.1 lub nowszego na Windows x64 i .NET Runtime 10. .NET Desktop Runtime 10 również spełnia ten wymóg.</p>
-  <p>Dodatek wyszukuje folder <code>work\Trash</code> na dostępnych dyskach. Trwale usuwa zawartość katalogów bezpośrednio w tym folderze. Zachowuje te katalogi i pliki leżące bezpośrednio w <code>work\Trash</code>. Pomija dowiązania i inne punkty ponownej analizy.</p>
+  <p>Dodatek skanuje wybrane miejsca na dysku. Dla <code>work\Trash</code> trwałe usuwanie obejmuje zawartość bezpośrednich podfolderów, a sam folder, podfoldery i pliki leżące bezpośrednio w <code>work\Trash</code> są zachowywane. Silnik pomija dowiązania i inne punkty ponownej analizy.</p>
   <h2>Skróty</h2>
   <ul>
     <li><kbd>NVDA+Delete</kbd> otwiera okno z łącznym podsumowaniem. Pole raportu zawiera wyniki dla każdej lokalizacji i wszystkie uwagi. Użyj Tab, aby przejść między raportem i przyciskami, oraz strzałek, aby czytać szczegóły. Wybierz <strong>Usuń trwale</strong>, aby wyczyścić wskazaną zawartość, lub <strong>Nie usuwaj</strong>, aby zamknąć okno.</li>
@@ -20,7 +20,7 @@
   <h2>Miejsca czyszczenia</h2>
   <p>Lista <strong>Miejsca czyszczenia skrótami</strong> obowiązuje dla obu skrótów. Lista <strong>Miejsca czyszczenia automatycznego</strong> obowiązuje dla zaplanowanych cykli. Góra i dół przenoszą fokus między pozycjami, a Spacja zmienia zaznaczenie. Każda lista ma własne przyciski zaznaczania i odznaczania wszystkich pozycji.</p>
   <ul>
-    <li><code>work\Trash</code> na dostępnych dyskach</li>
+    <li>Osobno <code>C:\work\Trash</code> i <code>D:\work\Trash</code></li>
     <li><code>Temp</code> w profilu użytkownika</li>
     <li><code>Temp</code> i <code>SystemTemp</code> w katalogu Windows</li>
     <li><code>SoftwareDistribution\Download</code> w katalogu Windows</li>
@@ -38,8 +38,12 @@
     Oba tryby zachowują sam wybrany folder i działają bez progu wieku.</p>
   <p>Własny wpis pojawia się na obu listach i jest zaznaczony dla skrótów. Spacja zmienia zaznaczenie na bieżącej liście.
     Delete lub <strong>Usuń pozycję</strong> usuwa wpis z obu list. <strong>Usuń wszystkie</strong> opróżnia obie listy.
-    <strong>Przywróć fabryczne</strong> usuwa z ustawień własne wpisy oraz przywraca i zaznacza pozycje fabryczne, bez zmiany harmonogramu.
+    <strong>Przywróć fabryczne</strong> usuwa z ustawień własne wpisy oraz odtwarza fabryczną listę i zaznaczenia. Harmonogram jest zachowany.
     Edycja list nie usuwa plików.</p>
+  <p>Fabryczne wpisy zawierają osobne ścieżki. <code>C:\work\Trash</code> i <code>D:\work\Trash</code> są początkowo odznaczone.
+    Domyślnie zaznaczone są standardowe miejsca Windows. Brakujące lokalizacje są pomijane.</p>
+  <p>Wybierz <strong>Wyjątki…</strong>, aby dodać ścieżkę pliku lub folderu, który ma pozostać. Wykluczony folder zachowuje całą zawartość.
+    Wyjątki są wspólne dla skrótów i automatu.</p>
   <p>Przy aktualizacji dotychczasowe zaznaczenia są zachowywane. Nowe pozycje fabryczne można zaznaczyć osobno.</p>
 </body>
 </html>

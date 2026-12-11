@@ -4,21 +4,34 @@ import subprocess
 from threading import Event, Lock, Thread
 from typing import Callable
 
-from .schedule import CustomFolder, Selection
+from .schedule import CustomFolder, Selection, is_location_id
 
 
-def validate_folder(executable: Path, folder: CustomFolder) -> str:
+def request_engine(executable: Path, argument: str, data=None):
     try:
         result = subprocess.run(
-            [str(executable), "--validate-folder"], input=json.dumps(folder.to_json()) + "\n",
+            [str(executable), argument], input=json.dumps(data) + "\n" if data is not None else "",
             capture_output=True, text=True, encoding="utf-8", creationflags=subprocess.CREATE_NO_WINDOW,
             timeout=5,
         )
     except subprocess.TimeoutExpired as error:
-        raise ValueError("Upłynął czas sprawdzania folderu.") from error
+        raise ValueError("Upłynął czas oczekiwania na silnik czyszczenia.") from error
     if result.returncode:
-        raise ValueError(result.stderr.strip() or "Nie udało się sprawdzić folderu.")
-    return json.loads(result.stdout)["Path"]
+        raise ValueError(result.stderr.strip() or "Silnik czyszczenia zgłosił błąd.")
+    return json.loads(result.stdout)
+
+
+def validate_folder(executable: Path, folder: CustomFolder) -> str:
+    return request_engine(executable, "--validate-folder", folder.to_json())["Path"]
+
+
+def read_catalog(executable: Path):
+    rows = request_engine(executable, "--catalog")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and is_location_id(row.get("Id"))
+                                               and isinstance(row.get("Label"), str)
+                                               and isinstance(row.get("Categories"), list) for row in rows):
+        raise ValueError("Nie udało się odczytać fabrycznej listy.")
+    return [(row["Id"], row["Label"], tuple(row["Categories"])) for row in rows]
 
 
 class Operation:
@@ -30,6 +43,8 @@ class Operation:
         preview: Callable,
         finished: Callable,
         custom: tuple[CustomFolder, ...] = (),
+        exclusions: tuple[str, ...] = (),
+        hidden: tuple[str, ...] = (),
     ):
         self.mode = mode
         self._executable = executable
@@ -37,6 +52,8 @@ class Operation:
         self._preview = preview
         self._finished = finished
         self._custom = tuple(folder for folder in custom if folder.id in selection.targets)
+        self._exclusions = exclusions
+        self._hidden = hidden
         self._lock = Lock()
         self._process = None
         self._decision = Event()
@@ -67,7 +84,8 @@ class Operation:
             with self._lock:
                 if self._cancelled:
                     return
-                args = ["--request"] if self._custom else [
+                use_request = bool(self._custom or self._exclusions or self._hidden)
+                args = ["--request"] if use_request else [
                     "--targets", ",".join(self._selection.targets), "--min-age", str(self._selection.age_days)
                 ]
                 self._process = subprocess.Popen(
@@ -79,11 +97,13 @@ class Operation:
                 process = self._process
             with process:
                 try:
-                    if self._custom:
+                    if use_request:
                         process.stdin.write(json.dumps({
                             "targets": self._selection.targets,
                             "minimumAgeDays": self._selection.age_days,
                             "customFolders": [folder.to_json() for folder in self._custom],
+                            "exclusions": self._exclusions,
+                            "hiddenTargets": self._hidden,
                         }) + "\n")
                         process.stdin.flush()
                     report = self._read(process, "preview")

@@ -9,12 +9,13 @@
     { "Days": 30, "Label": "Co najmniej 30 dni" }
   ],
   "Targets": [
-  { "Id": "trash", "Label": "work\\Trash na wszystkich dyskach" },
-  { "Id": "userTemp", "Label": "Pliki tymczasowe użytkownika" },
-  { "Id": "windowsTemp", "Label": "Pliki tymczasowe Windows" },
-  { "Id": "updateDownloads", "Label": "Pobrane pliki Windows Update" },
-  { "Id": "shaderCache", "Label": "Pamięć podręczna modułów cieniujących DirectX" },
-  { "Id": "errorReports", "Label": "Archiwalne raporty o błędach Windows" },
+  { "Id": "trash", "Label": "Kosz roboczy" },
+  { "Id": "cTemp", "Label": "Pliki tymczasowe na dysku C" },
+  { "Id": "userTemp", "Label": "Pliki tymczasowe użytkownika", "Default": true },
+  { "Id": "windowsTemp", "Label": "Pliki tymczasowe Windows", "Default": true },
+  { "Id": "updateDownloads", "Label": "Pobrane pliki Windows Update", "Default": true },
+  { "Id": "shaderCache", "Label": "Pamięć podręczna modułów cieniujących DirectX", "Default": true },
+  { "Id": "errorReports", "Label": "Archiwalne raporty o błędach Windows", "Default": true },
   { "Id": "unigram", "Label": "Pamięć podręczna Unigrama" },
   { "Id": "kodeksik", "Label": "Pamięć podręczna Kodeksika" },
   { "Id": "firefox", "Label": "Pamięć podręczna Firefoksa" },
@@ -26,6 +27,6 @@
   { "Id": "pip", "Label": "Pamięć podręczna pip" },
   { "Id": "npm", "Label": "Pamięć podręczna npm" },
   { "Id": "nuget", "Label": "Pamięć podręczna HTTP NuGet" },
-  { "Id": "packageTemp", "Label": "Pliki tymczasowe aplikacji ze Sklepu Microsoft" }
+  { "Id": "packageTemp", "Label": "Pliki tymczasowe aplikacji ze Sklepu Microsoft", "Default": true }
   ]
 }

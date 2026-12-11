@@ -6,7 +6,7 @@ namespace TrashCleaner;
 internal static class CleanupPreferences
 {
     private sealed record SavedSelection(string[] Targets, int? MinimumAgeDays, CustomFolder[]? CustomFolders,
-        string[]? HiddenTargets);
+        string[]? HiddenTargets, string[]? Exclusions);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     public static string FilePath { get; } = Path.Combine(AppContext.BaseDirectory, "cleanup-settings.json");
 
@@ -29,7 +29,8 @@ internal static class CleanupPreferences
             return new(checkedTargets, CleanupTargets.ValidateAge(stored.MinimumAgeDays ?? CleanupTargets.DefaultAgeDays))
             {
                 CustomFolders = custom,
-                HiddenTargets = hidden
+                HiddenTargets = hidden,
+                Exclusions = CleanupExclusions.Read(stored.Exclusions)
             };
         }
         catch (FileNotFoundException)
@@ -38,7 +39,7 @@ internal static class CleanupPreferences
         }
     }
 
-    public static CleanupSelection Defaults() => new(CleanupTargets.All(), CleanupTargets.DefaultAgeDays);
+    public static CleanupSelection Defaults() => new(CleanupTargets.Defaults(), CleanupTargets.DefaultAgeDays);
 
     public static void Save(string path, CleanupSelection selection)
     {
@@ -46,7 +47,7 @@ internal static class CleanupPreferences
         try
         {
             SavedSelection stored = new([.. selection.Targets.Order(StringComparer.Ordinal)], selection.MinimumAgeDays,
-                [.. selection.CustomFolders], [.. selection.HiddenTargets.Order(StringComparer.Ordinal)]);
+                [.. selection.CustomFolders], [.. selection.HiddenTargets.Order(StringComparer.Ordinal)], [.. selection.Exclusions]);
             File.WriteAllText(temporary, JsonSerializer.Serialize(stored, JsonOptions));
             File.Move(temporary, path, overwrite: true);
         }
@@ -61,6 +62,9 @@ internal sealed class CleanupSettingsForm : Form
 {
     private readonly List<CustomFolder> custom;
     private readonly HashSet<string> hidden;
+    private readonly CleanupTarget[] factory = CleanupTargets.FactoryOptions();
+    private readonly HashSet<string> unavailable;
+    private string[] exclusions;
     private readonly CheckedListBox targets = new()
     {
         AccessibleName = "Miejsca czyszczenia",
@@ -83,7 +87,8 @@ internal sealed class CleanupSettingsForm : Form
         CheckedTargets(), ((CleanupAgeOption)age.SelectedItem!).Days)
         {
             CustomFolders = custom.ToArray(),
-            HiddenTargets = new HashSet<string>(hidden, StringComparer.Ordinal)
+            HiddenTargets = new HashSet<string>(hidden, StringComparer.Ordinal),
+            Exclusions = exclusions
         };
 
     public CleanupSettingsForm(CleanupSelection selected)
@@ -98,6 +103,10 @@ internal sealed class CleanupSettingsForm : Form
         FormBorderStyle = FormBorderStyle.FixedDialog;
         custom = [.. selected.CustomFolders];
         hidden = new HashSet<string>(selected.HiddenTargets, StringComparer.Ordinal);
+        exclusions = [.. selected.Exclusions];
+        var known = factory.Select(option => option.Id).ToHashSet(StringComparer.Ordinal);
+        unavailable = selected.Targets.Where(id => CleanupTargets.IsLocationId(id) && !known.Contains(id))
+            .ToHashSet(StringComparer.Ordinal);
 
         FlowLayoutPanel layout = new()
         {
@@ -124,6 +133,14 @@ internal sealed class CleanupSettingsForm : Form
         removeAll.Click += (_, _) => ReplaceCatalog(restore: false);
         restore.Click += (_, _) => ReplaceCatalog(restore: true);
         layout.Controls.Add(ActionRow(add, edit, remove, removeAll, restore));
+        Button exceptions = new() { Text = "W&yjątki…", AutoSize = true };
+        exceptions.Click += (_, _) =>
+        {
+            using ExclusionsForm dialog = new(exclusions);
+            if (dialog.ShowDialog(this) == DialogResult.OK)
+                exclusions = dialog.Paths;
+        };
+        layout.Controls.Add(exceptions);
 
         layout.Controls.Add(new Label { Text = "Minimalny &wiek plików w Temp i pamięci podręcznej", AutoSize = true });
         age.Items.AddRange(CleanupTargets.AgeOptions);
@@ -152,7 +169,7 @@ internal sealed class CleanupSettingsForm : Form
     }
 
     private HashSet<string> CheckedTargets() =>
-        targets.CheckedItems.Cast<CleanupTarget>().Select(option => option.Id).ToHashSet(StringComparer.Ordinal);
+        targets.CheckedItems.Cast<CleanupTarget>().Select(option => option.Id).Concat(unavailable).ToHashSet(StringComparer.Ordinal);
 
     private void RefreshTargets(IReadOnlySet<string> checkedTargets, int focusIndex)
     {
@@ -160,9 +177,9 @@ internal sealed class CleanupSettingsForm : Form
         try
         {
             targets.Items.Clear();
-            foreach (CleanupTarget option in CleanupTargets.Options.Where(option => !hidden.Contains(option.Id))
+            foreach (CleanupTarget option in factory.Where(option => !hidden.Contains(option.Id) && !option.Categories.All(hidden.Contains))
                 .Concat(custom.Select(folder => new CleanupTarget(folder.Id, folder.Label))))
-                targets.Items.Add(option, checkedTargets.Contains(option.Id));
+                targets.Items.Add(option, checkedTargets.Contains(option.Id) || option.Categories.Any(checkedTargets.Contains));
             if (targets.Items.Count > 0)
                 targets.SelectedIndex = Math.Clamp(focusIndex, 0, targets.Items.Count - 1);
         }
@@ -225,16 +242,17 @@ internal sealed class CleanupSettingsForm : Form
     private void ReplaceCatalog(bool restore)
     {
         string question = restore
-            ? "Przywrócić i zaznaczyć wszystkie fabryczne pozycje oraz usunąć z listy własne foldery?"
+            ? "Przywrócić fabryczną listę i zaznaczenia oraz usunąć z listy własne foldery?"
             : "Usunąć wszystkie pozycje z listy czyszczenia?";
         if (MessageBox.Show(this, question, Text, MessageBoxButtons.YesNo,
             MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return;
         custom.Clear();
         hidden.Clear();
+        unavailable.Clear();
         if (!restore)
             hidden.UnionWith(CleanupTargets.All());
-        RefreshTargets(restore ? CleanupTargets.All() : new HashSet<string>(), 0);
+        RefreshTargets(restore ? CleanupTargets.Defaults() : new HashSet<string>(), 0);
         targets.Focus();
         Announce(restore ? "Przywrócono pozycje fabryczne." : "Usunięto wszystkie pozycje z listy.");
     }
@@ -250,6 +268,108 @@ internal sealed class CleanupSettingsForm : Form
     {
         AccessibilityObject.RaiseAutomationNotification(AutomationNotificationKind.ActionCompleted,
             AutomationNotificationProcessing.MostRecent, message);
+    }
+}
+
+internal sealed class ExclusionsForm : Form
+{
+    private readonly ListBox exclusions = new()
+    {
+        AccessibleName = "Wykluczone pliki i foldery", HorizontalScrollbar = true, Size = new Size(625, 170)
+    };
+    private readonly TextBox path = new() { AccessibleName = "Ścieżka wyjątku", Width = 625 };
+    private readonly Button remove = new() { Text = "Usuń &wyjątek", AutoSize = true };
+
+    public string[] Paths => [.. exclusions.Items.Cast<string>()];
+
+    public ExclusionsForm(IEnumerable<string> paths)
+    {
+        Text = "Wyjątki czyszczenia";
+        AutoScaleMode = AutoScaleMode.Dpi;
+        StartPosition = FormStartPosition.CenterParent;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MinimizeBox = false;
+        MaximizeBox = false;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        FlowLayoutPanel layout = new()
+        {
+            AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
+            WrapContents = false, Padding = new Padding(12)
+        };
+        layout.Controls.Add(new Label { Text = "Wykluczone pliki i &foldery", AutoSize = true });
+        layout.Controls.Add(exclusions);
+        exclusions.Items.AddRange(paths.Cast<object>().ToArray());
+        if (exclusions.Items.Count > 0)
+            exclusions.SelectedIndex = 0;
+        remove.Enabled = exclusions.SelectedIndex >= 0;
+        exclusions.SelectedIndexChanged += (_, _) => remove.Enabled = exclusions.SelectedIndex >= 0;
+        exclusions.KeyDown += (_, e) =>
+        {
+            if (e.KeyData != Keys.Delete)
+                return;
+            e.SuppressKeyPress = true;
+            RemoveSelected();
+        };
+        layout.Controls.Add(new Label { Text = "Ś&cieżka wyjątku", AutoSize = true });
+        layout.Controls.Add(path);
+        Button add = new() { Text = "&Dodaj ścieżkę", AutoSize = true };
+        Button file = new() { Text = "Wybierz &plik…", AutoSize = true };
+        Button folder = new() { Text = "Wybierz fol&der…", AutoSize = true };
+        add.Click += (_, _) => Add(path.Text.Trim());
+        file.Click += (_, _) =>
+        {
+            using OpenFileDialog picker = new() { Multiselect = true };
+            if (picker.ShowDialog(this) == DialogResult.OK)
+                foreach (string selected in picker.FileNames)
+                    Add(selected);
+        };
+        folder.Click += (_, _) =>
+        {
+            using FolderBrowserDialog picker = new() { ShowNewFolderButton = false };
+            if (picker.ShowDialog(this) == DialogResult.OK)
+                Add(picker.SelectedPath);
+        };
+        remove.Click += (_, _) => RemoveSelected();
+        FlowLayoutPanel actions = new() { AutoSize = true, WrapContents = false };
+        actions.Controls.AddRange([add, file, folder, remove]);
+        layout.Controls.Add(actions);
+        Button save = new() { Text = "&Zapisz wyjątki", AutoSize = true, DialogResult = DialogResult.OK };
+        Button cancel = new() { Text = "&Anuluj", AutoSize = true, DialogResult = DialogResult.Cancel };
+        FlowLayoutPanel close = new() { AutoSize = true };
+        close.Controls.AddRange([save, cancel]);
+        layout.Controls.Add(close);
+        Controls.Add(layout);
+        AcceptButton = save;
+        CancelButton = cancel;
+        ActiveControl = path;
+    }
+
+    private void Add(string value)
+    {
+        try
+        {
+            string canonical = CleanupExclusions.Normalize(value);
+            int index = Array.FindIndex(Paths, entry => entry.Equals(canonical, StringComparison.OrdinalIgnoreCase));
+            exclusions.SelectedIndex = index >= 0 ? index : exclusions.Items.Add(canonical);
+            path.Clear();
+            exclusions.Focus();
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException)
+        {
+            MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            path.Focus();
+        }
+    }
+
+    private void RemoveSelected()
+    {
+        int index = exclusions.SelectedIndex;
+        if (index < 0)
+            return;
+        exclusions.Items.RemoveAt(index);
+        exclusions.SelectedIndex = Math.Min(index, exclusions.Items.Count - 1);
+        exclusions.Focus();
     }
 }
 

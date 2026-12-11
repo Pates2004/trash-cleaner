@@ -7,6 +7,7 @@ internal static class ReportText
 {
     private static readonly CultureInfo Polish = CultureInfo.GetCultureInfo("pl-PL");
     private static readonly string[] Units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    private const string NothingToRemove = "Brak rzeczy do usunięcia.";
 
     public static Counts Removable(ScanResult scan) =>
         scan.Drives.Aggregate(new Counts(), (sum, drive) => sum + drive.Removable);
@@ -41,7 +42,7 @@ internal static class ReportText
         AppendIssues(text, scan.Issues, "Uwagi ze skanowania");
         text.AppendLine();
         if (!removable.HasEntries)
-            text.AppendLine("Brak elementów do usunięcia.");
+            text.AppendLine(NothingToRemove);
         return text.ToString().TrimEnd();
     }
 
@@ -74,7 +75,8 @@ internal static class ReportText
         else
         {
             text.AppendLine($"Łącznie znaleziono — {Describe(Total(scan))}.");
-            text.AppendLine($"Do usunięcia — {Describe(Removable(scan))}.");
+            Counts removable = Removable(scan);
+            text.AppendLine(removable.HasEntries ? $"Do usunięcia — {Describe(removable)}." : NothingToRemove);
         }
 
         if (scan.Issues.Count > 0)
@@ -88,6 +90,8 @@ internal static class ReportText
     public static string CleanupAnnouncement(CleanupResult cleanup, Issues scanIssues)
     {
         Counts removed = Removed(cleanup);
+        if (!removed.HasEntries && cleanup.Issues.Count + scanIssues.Count == 0)
+            return NothingToRemove;
         string files = Quantity(removed.Files, "plik", "pliki", "plików");
         string folders = Quantity(removed.Folders, "folder", "foldery", "folderów");
         string size = removed.Bytes < 1024
@@ -106,7 +110,7 @@ internal static class ReportText
         cleanup.Issues.Count == 0 ? "Czyszczenie zakończone." : "Czyszczenie zakończone z uwagami.";
 
     private static string EmptyStatus(ScanResult scan) => scan.Issues.Count == 0
-        ? "Brak dostępnych miejsc czyszczenia. Sprawdź wybór w ustawieniach."
+        ? NothingToRemove
         : "Nie udało się sprawdzić wybranych miejsc.";
 
     public static string Describe(Counts counts) =>
