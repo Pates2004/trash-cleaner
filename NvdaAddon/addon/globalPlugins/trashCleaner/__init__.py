@@ -17,7 +17,7 @@ import wx
 from .operation import Operation, read_catalog, request_engine, validate_folder
 from .schedule import (
     AGES, ALL_TARGETS, DEFAULT_TARGETS, INTERVALS, MODES, NEVER, STARTUP, STATE_FILE, TARGETS,
-    CustomFolder, Schedule, Selection, is_location_id,
+    CustomFolder, ExcludedPath, Schedule, Selection, is_location_id,
 )
 
 
@@ -183,7 +183,7 @@ class TrashCleanerSettings(settingsDialogs.SettingsPanel):
     def edit_exclusions(self):
         with ExclusionsDialog(self, self.exclusions) as dialog:
             if dialog.ShowModal() == wx.ID_OK:
-                self.exclusions = tuple(dialog.exclusions.GetStrings())
+                self.exclusions = tuple(dialog.entries)
 
     def remove_selected(self, target_list):
         index = target_list.GetSelection()
@@ -230,19 +230,23 @@ class TrashCleanerSettings(settingsDialogs.SettingsPanel):
 class ExclusionsDialog(wx.Dialog):
     def __init__(self, parent, exclusions):
         super().__init__(parent, title="Wyjątki czyszczenia")
+        self.entries = list(exclusions)
         helper = guiHelper.BoxSizerHelper(self, orientation=wx.VERTICAL)
-        self.exclusions = helper.addLabeledControl("Wykluczone pliki i &foldery", wx.ListBox, choices=list(exclusions),
+        self.exclusions = helper.addLabeledControl("Wykluczone pliki i &foldery", wx.ListBox,
+                                                    choices=[item.label for item in self.entries],
                                                     size=self.FromDIP(wx.Size(525, 140)), style=wx.LB_HSCROLL)
-        self.path = helper.addLabeledControl("Ś&cieżka wyjątku", wx.TextCtrl, style=wx.TE_PROCESS_ENTER)
-        self.path.Bind(wx.EVT_TEXT_ENTER, self.on_add)
         self.exclusions.Bind(wx.EVT_KEY_DOWN, self.on_key)
+        self.exclusions.Bind(wx.EVT_LISTBOX, self.on_selection)
         actions = wx.BoxSizer(wx.HORIZONTAL)
-        for label, callback in (
-            ("&Dodaj ścieżkę", self.on_add), ("Wybierz &plik…", self.on_file),
-            ("Wybierz fol&der…", self.on_folder), ("Usuń &wyjątek", self.on_remove),
-        ):
-            button = wx.Button(self, label=label)
-            button.Bind(wx.EVT_BUTTON, callback)
+        add = wx.Button(self, label="&Dodaj wyjątek…")
+        self.edit = wx.Button(self, label="&Edytuj wyjątek…")
+        self.remove = wx.Button(self, label="Usuń &wyjątek")
+        files = wx.Button(self, label="Dodaj &pliki…")
+        add.Bind(wx.EVT_BUTTON, lambda event: self.edit_entry(wx.NOT_FOUND))
+        self.edit.Bind(wx.EVT_BUTTON, lambda event: self.edit_entry(self.exclusions.GetSelection()))
+        self.remove.Bind(wx.EVT_BUTTON, self.on_remove)
+        files.Bind(wx.EVT_BUTTON, self.on_files)
+        for button in (add, self.edit, self.remove, files):
             actions.Add(button, flag=wx.RIGHT, border=6)
         helper.addItem(actions)
         buttons = self.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL)
@@ -255,36 +259,57 @@ class ExclusionsDialog(wx.Dialog):
         layout.Add(helper.sizer, proportion=1, flag=wx.EXPAND | wx.ALL, border=10)
         self.SetSizerAndFit(layout)
         self.CentreOnParent()
-        self.path.SetFocus()
+        if self.entries:
+            self.exclusions.SetSelection(0)
+            self.exclusions.SetFocus()
+        else:
+            add.SetFocus()
+        self.update_actions()
 
-    def on_add(self, event):
-        self.add_path(self.path.GetValue().strip())
+    def update_actions(self):
+        selected = self.exclusions.GetSelection() != wx.NOT_FOUND
+        self.edit.Enable(selected)
+        self.remove.Enable(selected)
 
-    def on_file(self, event):
+    def on_selection(self, event):
+        self.update_actions()
+        event.Skip()
+
+    def edit_entry(self, index):
+        current = None if index == wx.NOT_FOUND else self.entries[index]
+        with ExcludedPathDialog(self, current, self.entries) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            entry = dialog.entry
+        if current is None:
+            self.entries.append(entry)
+            index = self.exclusions.Append(entry.label)
+        else:
+            self.entries[index] = entry
+            self.exclusions.SetString(index, entry.label)
+        self.select_entry(index)
+
+    def on_files(self, event):
         with wx.FileDialog(self, "Wybierz pliki", style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST | wx.FD_MULTIPLE) as picker:
             if picker.ShowModal() == wx.ID_OK:
                 for path in picker.GetPaths():
-                    self.add_path(path)
+                    try:
+                        canonical = request_engine(ENGINE, "--validate-exclusion", path)["Path"]
+                    except (OSError, ValueError, KeyError) as error:
+                        wx.MessageBox(str(error), TITLE, wx.OK | wx.ICON_ERROR, self)
+                        continue
+                    index = next((index for index, entry in enumerate(self.entries)
+                                  if entry.path.casefold() == canonical.casefold()), None)
+                    if index is None:
+                        entry = ExcludedPath(canonical)
+                        self.entries.append(entry)
+                        index = self.exclusions.Append(entry.label)
+                    self.select_entry(index)
 
-    def on_folder(self, event):
-        with wx.DirDialog(self, "Wybierz folder", style=wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST) as picker:
-            if picker.ShowModal() == wx.ID_OK:
-                self.add_path(picker.GetPath())
-
-    def add_path(self, path):
-        try:
-            canonical = request_engine(ENGINE, "--validate-exclusion", path)["Path"]
-        except (OSError, ValueError, KeyError) as error:
-            wx.MessageBox(str(error), TITLE, wx.OK | wx.ICON_ERROR, self)
-            self.path.SetFocus()
-            return
-        index = next((index for index, entry in enumerate(self.exclusions.GetStrings())
-                      if entry.casefold() == canonical.casefold()), None)
-        if index is None:
-            index = self.exclusions.Append(canonical)
+    def select_entry(self, index):
         self.exclusions.SetSelection(index)
-        self.path.Clear()
         self.exclusions.SetFocus()
+        self.update_actions()
 
     def on_key(self, event):
         if event.GetKeyCode() == wx.WXK_DELETE and event.GetModifiers() == wx.MOD_NONE:
@@ -295,50 +320,107 @@ class ExclusionsDialog(wx.Dialog):
     def on_remove(self, event):
         index = self.exclusions.GetSelection()
         if index != wx.NOT_FOUND:
+            del self.entries[index]
             self.exclusions.Delete(index)
-            if self.exclusions.GetCount():
-                self.exclusions.SetSelection(min(index, self.exclusions.GetCount() - 1))
-            self.exclusions.SetFocus()
+            self.select_entry(min(index, len(self.entries) - 1))
 
 
-class CustomFolderDialog(wx.Dialog):
-    def __init__(self, parent, current, existing):
-        super().__init__(parent, title="Dodaj własny folder" if current is None else "Edytuj własny folder")
+class PathEditorDialog(wx.Dialog):
+    def __init__(self, parent, title, entry_type, current, include_files):
+        super().__init__(parent, title=title)
         self.current = current
-        self.existing = existing
-        self.folder = None
-        sizer = wx.BoxSizer(wx.VERTICAL)
-        helper = guiHelper.BoxSizerHelper(self, orientation=wx.VERTICAL)
-        self.path = helper.addLabeledControl("Ś&cieżka folderu", wx.TextCtrl, value=current.path if current else "",
-                                             size=self.FromDIP(wx.Size(420, -1)))
-        browse = wx.Button(self, label="&Przeglądaj…")
-        browse.Bind(wx.EVT_BUTTON, self.on_browse)
-        helper.addItem(browse)
-        self.mode = helper.addLabeledControl("&Tryb czyszczenia", wx.Choice, choices=[label for _, label in MODES])
-        self.mode.SetSelection(0 if current and current.mode == "all" else 1)
+        self.fields = guiHelper.BoxSizerHelper(self, orientation=wx.VERTICAL)
+        self.description = self.fields.addLabeledControl("&Opis", wx.TextCtrl,
+                                                           value=current.description if current else "")
+        self.fields.addItem(wx.StaticText(self, label=f"Ś&cieżka {entry_type}"))
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        self.path = wx.TextCtrl(self, value=current.path if current else "", name=f"Ścieżka {entry_type}",
+                                size=self.FromDIP(wx.Size(420, -1)))
+        self.browse = wx.Button(self, label="&Przeglądaj…")
+        self.browse.Bind(wx.EVT_BUTTON, self.on_browse if include_files else self.browse_folder)
+        row.Add(self.path, proportion=1, flag=wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, border=6)
+        row.Add(self.browse, flag=wx.ALIGN_CENTER_VERTICAL)
+        self.fields.addItem(row)
+
+    def add_actions(self, label, save_handler):
         buttons = self.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL)
         save = wx.FindWindowById(wx.ID_OK, self)
-        save.SetLabel("&Zapisz folder")
-        save.Bind(wx.EVT_BUTTON, self.on_save)
+        save.SetLabel(label)
+        save.Bind(wx.EVT_BUTTON, save_handler)
         wx.FindWindowById(wx.ID_CANCEL, self).SetLabel("&Anuluj")
-        helper.addItem(buttons)
-        sizer.Add(helper.sizer, proportion=1, flag=wx.ALL | wx.EXPAND, border=10)
+        self.fields.addItem(buttons)
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        sizer.Add(self.fields.sizer, proportion=1, flag=wx.ALL | wx.EXPAND, border=10)
         self.SetSizerAndFit(sizer)
         self.CentreOnParent()
-        self.path.SetFocus()
+        self.description.SetFocus()
 
     def on_browse(self, event):
+        menu = wx.Menu()
+        try:
+            file = menu.Append(wx.ID_ANY, "Wybierz &plik…")
+            folder = menu.Append(wx.ID_ANY, "Wybierz &folder…")
+            menu.Bind(wx.EVT_MENU, self.browse_file, file)
+            menu.Bind(wx.EVT_MENU, self.browse_folder, folder)
+            self.browse.PopupMenu(menu, 0, self.browse.GetSize().height)
+        finally:
+            menu.Destroy()
+
+    def browse_file(self, event):
+        with wx.FileDialog(self, "Wybierz plik", style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST) as picker:
+            if picker.ShowModal() == wx.ID_OK:
+                self.path.SetValue(picker.GetPath())
+        self.path.SetFocus()
+
+    def browse_folder(self, event):
         with wx.DirDialog(self, "Wybierz folder", defaultPath=self.path.GetValue(),
                           style=wx.DD_DEFAULT_STYLE | wx.DD_DIR_MUST_EXIST) as picker:
             if picker.ShowModal() == wx.ID_OK:
                 self.path.SetValue(picker.GetPath())
         self.path.SetFocus()
 
+    def show_path_error(self, message):
+        wx.MessageBox(message, TITLE, wx.OK | wx.ICON_ERROR, self)
+        self.path.SetFocus()
+
+
+class ExcludedPathDialog(PathEditorDialog):
+    def __init__(self, parent, current, existing):
+        super().__init__(parent, "Dodaj wyjątek" if current is None else "Edytuj wyjątek", "wyjątku",
+                         current, include_files=True)
+        self.entry = None
+        self.existing = existing
+        self.add_actions("&Zapisz wyjątek", self.on_save)
+
+    def on_save(self, event):
+        try:
+            canonical = request_engine(ENGINE, "--validate-exclusion", self.path.GetValue().strip())["Path"]
+            if any(other is not self.current and other.path.casefold() == canonical.casefold() for other in self.existing):
+                raise ValueError("Ten wyjątek już jest na liście.")
+        except (OSError, ValueError, KeyError) as error:
+            self.show_path_error(str(error))
+            return
+        self.entry = ExcludedPath(canonical, self.description.GetValue().strip())
+        self.EndModal(wx.ID_OK)
+
+
+class CustomFolderDialog(PathEditorDialog):
+    def __init__(self, parent, current, existing):
+        super().__init__(parent, "Dodaj własny folder" if current is None else "Edytuj własny folder", "folderu",
+                         current, include_files=False)
+        self.existing = existing
+        self.folder = None
+        self.mode = self.fields.addLabeledControl("&Tryb czyszczenia", wx.Choice, choices=[label for _, label in MODES])
+        self.mode.SetSelection(0 if current and current.mode == "all" else 1)
+        self.add_actions("&Zapisz folder", self.on_save)
+
     def on_save(self, event):
         folder = CustomFolder(self.current.id if self.current else f"custom:{uuid4().hex}",
-                              self.path.GetValue().strip(), MODES[self.mode.GetSelection()][0])
+                              self.path.GetValue().strip(), MODES[self.mode.GetSelection()][0],
+                              self.description.GetValue().strip())
         try:
-            canonical = validate_folder(ENGINE, folder)
+            canonical = (self.current.path if self.current and self.current.path.casefold() == folder.path.casefold()
+                         else validate_folder(ENGINE, folder))
             if any(other.id != folder.id and other.path.casefold() == canonical.casefold() for other in self.existing):
                 raise ValueError("Ten folder już jest na liście.")
         except ValueError as error:
@@ -349,8 +431,7 @@ class CustomFolderDialog(wx.Dialog):
             self.folder = replace(folder, path=canonical)
             self.EndModal(wx.ID_OK)
             return
-        wx.MessageBox(message, TITLE, wx.OK | wx.ICON_ERROR, self)
-        self.path.SetFocus()
+        self.show_path_error(message)
 
 
 class ReportDialog(wx.Dialog):
@@ -434,7 +515,7 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
 
     def save_settings(self, key: str, manual: Selection, automatic: Selection,
                       custom: tuple[CustomFolder, ...] = (), hidden: tuple[str, ...] = (),
-                      exclusions: tuple[str, ...] = ()) -> None:
+                      exclusions: tuple[ExcludedPath, ...] = ()) -> None:
         interval_changed = key != self.schedule.key
         if interval_changed:
             schedule = Schedule.starting_at(key, time.time(), manual, automatic, custom, hidden, exclusions)

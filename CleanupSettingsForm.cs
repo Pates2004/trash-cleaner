@@ -6,7 +6,7 @@ namespace TrashCleaner;
 internal static class CleanupPreferences
 {
     private sealed record SavedSelection(string[] Targets, int? MinimumAgeDays, CustomFolder[]? CustomFolders,
-        string[]? HiddenTargets, string[]? Exclusions);
+        string[]? HiddenTargets, JsonElement? Exclusions);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     public static string FilePath { get; } = Path.Combine(AppContext.BaseDirectory, "cleanup-settings.json");
 
@@ -30,13 +30,27 @@ internal static class CleanupPreferences
             {
                 CustomFolders = custom,
                 HiddenTargets = hidden,
-                Exclusions = CleanupExclusions.Read(stored.Exclusions)
+                Exclusions = ReadExclusions(stored.Exclusions)
             };
         }
         catch (FileNotFoundException)
         {
             return Defaults();
         }
+    }
+
+    private static ExcludedPath[] ReadExclusions(JsonElement? stored)
+    {
+        if (stored is null || stored.Value.ValueKind is JsonValueKind.Null)
+            return [];
+        if (stored.Value.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("Nieprawidłowa lista wyjątków.");
+        return CleanupExclusions.Read(stored.Value.EnumerateArray().Select(entry => entry.ValueKind switch
+        {
+            JsonValueKind.String => new ExcludedPath(entry.GetString()!),
+            JsonValueKind.Object => entry.Deserialize<ExcludedPath>(JsonOptions)!,
+            _ => throw new InvalidDataException("Nieprawidłowy wpis wyjątku.")
+        }));
     }
 
     public static CleanupSelection Defaults() => new(CleanupTargets.Defaults(), CleanupTargets.DefaultAgeDays);
@@ -47,7 +61,8 @@ internal static class CleanupPreferences
         try
         {
             SavedSelection stored = new([.. selection.Targets.Order(StringComparer.Ordinal)], selection.MinimumAgeDays,
-                [.. selection.CustomFolders], [.. selection.HiddenTargets.Order(StringComparer.Ordinal)], [.. selection.Exclusions]);
+                [.. selection.CustomFolders], [.. selection.HiddenTargets.Order(StringComparer.Ordinal)],
+                JsonSerializer.SerializeToElement(selection.Exclusions, JsonOptions));
             File.WriteAllText(temporary, JsonSerializer.Serialize(stored, JsonOptions));
             File.Move(temporary, path, overwrite: true);
         }
@@ -64,7 +79,7 @@ internal sealed class CleanupSettingsForm : Form
     private readonly HashSet<string> hidden;
     private readonly CleanupTarget[] factory = CleanupTargets.FactoryOptions();
     private readonly HashSet<string> unavailable;
-    private string[] exclusions;
+    private ExcludedPath[] exclusions;
     private readonly CheckedListBox targets = new()
     {
         AccessibleName = "Miejsca czyszczenia",
@@ -138,7 +153,7 @@ internal sealed class CleanupSettingsForm : Form
         {
             using ExclusionsForm dialog = new(exclusions);
             if (dialog.ShowDialog(this) == DialogResult.OK)
-                exclusions = dialog.Paths;
+                exclusions = dialog.Entries;
         };
         layout.Controls.Add(exceptions);
 
@@ -275,14 +290,15 @@ internal sealed class ExclusionsForm : Form
 {
     private readonly ListBox exclusions = new()
     {
-        AccessibleName = "Wykluczone pliki i foldery", HorizontalScrollbar = true, Size = new Size(625, 170)
+        AccessibleName = "Wykluczone pliki i foldery", DisplayMember = nameof(ExcludedPath.Label),
+        HorizontalScrollbar = true, Size = new Size(625, 170)
     };
-    private readonly TextBox path = new() { AccessibleName = "Ścieżka wyjątku", Width = 625 };
+    private readonly Button edit = new() { Text = "&Edytuj wyjątek…", AutoSize = true };
     private readonly Button remove = new() { Text = "Usuń &wyjątek", AutoSize = true };
 
-    public string[] Paths => [.. exclusions.Items.Cast<string>()];
+    public ExcludedPath[] Entries => [.. exclusions.Items.Cast<ExcludedPath>()];
 
-    public ExclusionsForm(IEnumerable<string> paths)
+    public ExclusionsForm(IEnumerable<ExcludedPath> paths)
     {
         Text = "Wyjątki czyszczenia";
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -302,8 +318,8 @@ internal sealed class ExclusionsForm : Form
         exclusions.Items.AddRange(paths.Cast<object>().ToArray());
         if (exclusions.Items.Count > 0)
             exclusions.SelectedIndex = 0;
-        remove.Enabled = exclusions.SelectedIndex >= 0;
-        exclusions.SelectedIndexChanged += (_, _) => remove.Enabled = exclusions.SelectedIndex >= 0;
+        UpdateActions();
+        exclusions.SelectedIndexChanged += (_, _) => UpdateActions();
         exclusions.KeyDown += (_, e) =>
         {
             if (e.KeyData != Keys.Delete)
@@ -311,28 +327,20 @@ internal sealed class ExclusionsForm : Form
             e.SuppressKeyPress = true;
             RemoveSelected();
         };
-        layout.Controls.Add(new Label { Text = "Ś&cieżka wyjątku", AutoSize = true });
-        layout.Controls.Add(path);
-        Button add = new() { Text = "&Dodaj ścieżkę", AutoSize = true };
-        Button file = new() { Text = "Wybierz &plik…", AutoSize = true };
-        Button folder = new() { Text = "Wybierz fol&der…", AutoSize = true };
-        add.Click += (_, _) => Add(path.Text.Trim());
+        Button add = new() { Text = "&Dodaj wyjątek…", AutoSize = true };
+        Button file = new() { Text = "Dodaj &pliki…", AutoSize = true };
+        add.Click += (_, _) => EditEntry(null);
+        edit.Click += (_, _) => EditEntry((ExcludedPath?)exclusions.SelectedItem);
         file.Click += (_, _) =>
         {
             using OpenFileDialog picker = new() { Multiselect = true };
             if (picker.ShowDialog(this) == DialogResult.OK)
                 foreach (string selected in picker.FileNames)
-                    Add(selected);
-        };
-        folder.Click += (_, _) =>
-        {
-            using FolderBrowserDialog picker = new() { ShowNewFolderButton = false };
-            if (picker.ShowDialog(this) == DialogResult.OK)
-                Add(picker.SelectedPath);
+                    AddFile(selected);
         };
         remove.Click += (_, _) => RemoveSelected();
         FlowLayoutPanel actions = new() { AutoSize = true, WrapContents = false };
-        actions.Controls.AddRange([add, file, folder, remove]);
+        actions.Controls.AddRange([add, edit, remove, file]);
         layout.Controls.Add(actions);
         Button save = new() { Text = "&Zapisz wyjątki", AutoSize = true, DialogResult = DialogResult.OK };
         Button cancel = new() { Text = "&Anuluj", AutoSize = true, DialogResult = DialogResult.Cancel };
@@ -342,23 +350,42 @@ internal sealed class ExclusionsForm : Form
         Controls.Add(layout);
         AcceptButton = save;
         CancelButton = cancel;
-        ActiveControl = path;
+        ActiveControl = exclusions.Items.Count == 0 ? add : exclusions;
     }
 
-    private void Add(string value)
+    private void UpdateActions()
+    {
+        edit.Enabled = exclusions.SelectedIndex >= 0;
+        remove.Enabled = edit.Enabled;
+    }
+
+    private void EditEntry(ExcludedPath? current)
+    {
+        int index = exclusions.SelectedIndex;
+        using ExcludedPathForm dialog = new(current, Entries);
+        if (dialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        if (current is null)
+            index = exclusions.Items.Add(dialog.Entry!);
+        else
+            exclusions.Items[index] = dialog.Entry!;
+        exclusions.SelectedIndex = index;
+        exclusions.Focus();
+    }
+
+    private void AddFile(string value)
     {
         try
         {
             string canonical = CleanupExclusions.Normalize(value);
-            int index = Array.FindIndex(Paths, entry => entry.Equals(canonical, StringComparison.OrdinalIgnoreCase));
-            exclusions.SelectedIndex = index >= 0 ? index : exclusions.Items.Add(canonical);
-            path.Clear();
+            int index = Array.FindIndex(Entries, entry => entry.Path.Equals(canonical, StringComparison.OrdinalIgnoreCase));
+            exclusions.SelectedIndex = index >= 0 ? index : exclusions.Items.Add(new ExcludedPath(canonical));
             exclusions.Focus();
         }
         catch (Exception error) when (error is InvalidDataException or ArgumentException)
         {
             MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-            path.Focus();
         }
     }
 
@@ -373,50 +400,54 @@ internal sealed class ExclusionsForm : Form
     }
 }
 
-internal sealed class CustomFolderForm : Form
+internal sealed class ExcludedPathForm : PathEditorForm
+{
+    public ExcludedPath? Entry { get; private set; }
+
+    public ExcludedPathForm(ExcludedPath? current, IReadOnlyList<ExcludedPath> existing)
+        : base(current is null ? "Dodaj wyjątek" : "Edytuj wyjątek", "wyjątku",
+            current?.Path, current?.Description, includeFiles: true)
+    {
+        AddActions("&Zapisz wyjątek", (_, _) =>
+        {
+            try
+            {
+                string canonical = CleanupExclusions.Normalize(PathInput.Text.Trim());
+                if (existing.Any(other => !ReferenceEquals(other, current)
+                    && other.Path.Equals(canonical, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidDataException("Ten wyjątek już jest na liście.");
+                Entry = new(canonical, DescriptionInput.Text.Trim());
+                DialogResult = DialogResult.OK;
+            }
+            catch (Exception error) when (error is InvalidDataException or ArgumentException or IOException)
+            {
+                ShowPathError(error);
+            }
+        });
+    }
+}
+
+internal sealed class CustomFolderForm : PathEditorForm
 {
     public CustomFolder? Folder { get; private set; }
 
     public CustomFolderForm(CustomFolder? current, IReadOnlyList<CustomFolder> existing)
+        : base(current is null ? "Dodaj własny folder" : "Edytuj własny folder", "folderu",
+            current?.Path, current?.Description, includeFiles: false)
     {
-        Text = current is null ? "Dodaj własny folder" : "Edytuj własny folder";
-        AutoScaleMode = AutoScaleMode.Dpi;
-        StartPosition = FormStartPosition.CenterParent;
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MinimizeBox = false;
-        MaximizeBox = false;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        FlowLayoutPanel layout = new()
-        {
-            AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
-            WrapContents = false, Padding = new Padding(12)
-        };
-        layout.Controls.Add(new Label { Text = "Ś&cieżka folderu", AutoSize = true });
-        TextBox path = new() { AccessibleName = "Ścieżka folderu", Width = 480, Text = current?.Path ?? "" };
-        layout.Controls.Add(path);
-        Button browse = new() { Text = "&Przeglądaj…", AutoSize = true };
-        browse.Click += (_, _) =>
-        {
-            using FolderBrowserDialog picker = new() { SelectedPath = path.Text, ShowNewFolderButton = false };
-            if (picker.ShowDialog(this) == DialogResult.OK)
-                path.Text = picker.SelectedPath;
-        };
-        layout.Controls.Add(browse);
-        layout.Controls.Add(new Label { Text = "&Tryb czyszczenia", AutoSize = true });
+        Fields.Controls.Add(new Label { Text = "&Tryb czyszczenia", AutoSize = true });
         ComboBox mode = new() { AccessibleName = "Tryb czyszczenia", DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
         mode.Items.AddRange([CustomFolder.ModeLabel(CustomFolder.All), CustomFolder.ModeLabel(CustomFolder.Folders)]);
         mode.SelectedIndex = current?.Mode == CustomFolder.All ? 0 : 1;
-        layout.Controls.Add(mode);
-        Button save = new() { Text = "&Zapisz folder", AutoSize = true };
-        Button cancel = new() { Text = "&Anuluj", AutoSize = true, DialogResult = DialogResult.Cancel };
-        save.Click += (_, _) =>
+        Fields.Controls.Add(mode);
+        AddActions("&Zapisz folder", (_, _) =>
         {
             try
             {
-                CustomFolder folder = new(current?.Id ?? $"custom:{Guid.NewGuid():N}", path.Text.Trim(),
-                    mode.SelectedIndex == 0 ? CustomFolder.All : CustomFolder.Folders);
-                string canonical = Cleaner.ValidateCustomFolder(folder);
+                CustomFolder folder = new(current?.Id ?? $"custom:{Guid.NewGuid():N}", PathInput.Text.Trim(),
+                    mode.SelectedIndex == 0 ? CustomFolder.All : CustomFolder.Folders, DescriptionInput.Text.Trim());
+                string canonical = current is not null && current.Path.Equals(folder.Path, StringComparison.OrdinalIgnoreCase)
+                    ? current.Path : Cleaner.ValidateCustomFolder(folder);
                 if (existing.Any(other => other.Id != folder.Id && other.Path.Equals(canonical, StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidDataException("Ten folder już jest na liście.");
                 Folder = folder with { Path = canonical };
@@ -425,16 +456,89 @@ internal sealed class CustomFolderForm : Form
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
                 or System.ComponentModel.Win32Exception or ArgumentException)
             {
-                MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                path.Focus();
+                ShowPathError(error);
             }
+        });
+    }
+}
+
+internal abstract class PathEditorForm : Form
+{
+    protected FlowLayoutPanel Fields { get; }
+    protected TextBox DescriptionInput { get; }
+    protected TextBox PathInput { get; }
+
+    protected PathEditorForm(string title, string entryType, string? path, string? description, bool includeFiles)
+    {
+        Text = title;
+        AutoScaleMode = AutoScaleMode.Dpi;
+        StartPosition = FormStartPosition.CenterParent;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MinimizeBox = false;
+        MaximizeBox = false;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Fields = new()
+        {
+            AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
+            WrapContents = false, Padding = new Padding(12)
         };
+        DescriptionInput = new() { AccessibleName = "Opis", Width = 480, Text = description ?? "" };
+        Fields.Controls.Add(new Label { Text = "&Opis", AutoSize = true });
+        Fields.Controls.Add(DescriptionInput);
+        PathInput = new() { AccessibleName = $"Ścieżka {entryType}", Width = 480, Text = path ?? "" };
+        Fields.Controls.Add(new Label { Text = $"Ś&cieżka {entryType}", AutoSize = true });
+        Button browse = new() { Text = "&Przeglądaj…", AutoSize = true };
+        if (includeFiles)
+        {
+            ContextMenuStrip menu = new();
+            menu.Items.Add("Wybierz &plik…", null, (_, _) => BrowseFile());
+            menu.Items.Add("Wybierz &folder…", null, (_, _) => BrowseFolder());
+            browse.Click += (_, _) => menu.Show(browse, new Point(0, browse.Height));
+            Disposed += (_, _) => menu.Dispose();
+        }
+        else
+        {
+            browse.Click += (_, _) => BrowseFolder();
+        }
+        FlowLayoutPanel pathRow = new() { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+        pathRow.Controls.AddRange([PathInput, browse]);
+        Fields.Controls.Add(pathRow);
+        Controls.Add(Fields);
+        ActiveControl = DescriptionInput;
+    }
+
+    protected void AddActions(string saveLabel, EventHandler handler)
+    {
+        Button save = new() { Text = saveLabel, AutoSize = true };
+        Button cancel = new() { Text = "&Anuluj", AutoSize = true, DialogResult = DialogResult.Cancel };
+        save.Click += handler;
         FlowLayoutPanel actions = new() { AutoSize = true };
         actions.Controls.AddRange([save, cancel]);
-        layout.Controls.Add(actions);
-        Controls.Add(layout);
+        Fields.Controls.Add(actions);
         AcceptButton = save;
         CancelButton = cancel;
-        ActiveControl = path;
+    }
+
+    protected void ShowPathError(Exception error)
+    {
+        MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        PathInput.Focus();
+    }
+
+    private void BrowseFolder()
+    {
+        using FolderBrowserDialog picker = new() { SelectedPath = PathInput.Text, ShowNewFolderButton = false };
+        if (picker.ShowDialog(this) == DialogResult.OK)
+            PathInput.Text = picker.SelectedPath;
+        PathInput.Focus();
+    }
+
+    private void BrowseFile()
+    {
+        using OpenFileDialog picker = new() { FileName = PathInput.Text };
+        if (picker.ShowDialog(this) == DialogResult.OK)
+            PathInput.Text = picker.FileName;
+        PathInput.Focus();
     }
 }

@@ -1,6 +1,13 @@
 using System.ComponentModel;
+using System.Text.Json.Serialization;
 
 namespace TrashCleaner;
+
+internal sealed record ExcludedPath(string Path, string? Description = null)
+{
+    [JsonIgnore]
+    public string Label => CustomFolder.DescribePath(Path, Description);
+}
 
 internal sealed class CleanupExclusions
 {
@@ -30,8 +37,9 @@ internal sealed class CleanupExclusions
         return false;
     }
 
-    public static string[] Read(IEnumerable<string>? exclusions) =>
-        exclusions?.Select(CustomFolder.Normalize).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() ?? [];
+    public static ExcludedPath[] Read(IEnumerable<ExcludedPath> exclusions) =>
+        exclusions.Select(item => item with { Path = CustomFolder.Normalize(item.Path), Description = item.Description?.Trim() })
+            .DistinctBy(item => item.Path, StringComparer.OrdinalIgnoreCase).ToArray();
 
     public static string Normalize(string path)
     {

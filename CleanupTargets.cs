@@ -14,7 +14,7 @@ internal sealed record CleanupSelection(IReadOnlySet<string> Targets, int Minimu
 {
     public IReadOnlyList<CustomFolder> CustomFolders { get; init; } = [];
     public IReadOnlySet<string> HiddenTargets { get; init; } = new HashSet<string>(StringComparer.Ordinal);
-    public IReadOnlyList<string> Exclusions { get; init; } = [];
+    public IReadOnlyList<ExcludedPath> Exclusions { get; init; } = [];
 }
 
 internal sealed record CleanupLocation(
@@ -73,7 +73,7 @@ internal static class CleanupTargets
 
     public static IEnumerable<CleanupLocation> Resolve(CleanupSelection selection)
     {
-        CleanupExclusions exclusions = new(selection.Exclusions);
+        CleanupExclusions exclusions = new(selection.Exclusions.Select(item => item.Path));
         foreach (CustomFolder folder in selection.CustomFolders.Where(folder => selection.Targets.Contains(folder.Id)))
             yield return folder.Location() with { Exclusions = exclusions };
 

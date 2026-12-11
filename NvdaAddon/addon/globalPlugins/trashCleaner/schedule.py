@@ -26,17 +26,53 @@ def is_location_id(value) -> bool:
     return isinstance(value, str) and re.fullmatch(r"loc:[0-9a-f]{64}", value) is not None
 
 
-def read_exclusions(values) -> tuple[str, ...]:
-    if not isinstance(values, list):
-        raise ValueError("Invalid exceptions")
-    paths = {}
-    for path in values:
+def read_description(data) -> str:
+    value = data.get("description")
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("Invalid description")
+    return value.strip()
+
+
+def describe_path(path: str, description: str) -> str:
+    return f"{description} — {path}" if description else path
+
+
+@dataclass(frozen=True)
+class ExcludedPath:
+    path: str
+    description: str = ""
+
+    @property
+    def label(self) -> str:
+        return describe_path(self.path, self.description)
+
+    @classmethod
+    def read(cls, data) -> "ExcludedPath":
+        if isinstance(data, str):
+            data = {"path": data}
+        if not isinstance(data, dict):
+            raise ValueError("Invalid exception entry")
+        path = data.get("path")
         if not isinstance(path, str) or not re.fullmatch(r'[A-Za-z]:[\\/][^<>:"|?*\x00-\x1f]+', path):
             raise ValueError("Invalid exception path")
         absolute = ntpath.normpath(path)
         if len(absolute) <= 3:
             raise ValueError("An exception must be inside a drive")
-        paths.setdefault(absolute.casefold(), absolute)
+        return cls(absolute, read_description(data))
+
+    def to_json(self) -> dict:
+        return {"path": self.path, "description": self.description}
+
+
+def read_exclusions(values) -> tuple[ExcludedPath, ...]:
+    if not isinstance(values, list):
+        raise ValueError("Invalid exceptions")
+    paths = {}
+    for data in values:
+        item = ExcludedPath.read(data)
+        paths.setdefault(item.path.casefold(), item)
     return tuple(paths.values())
 
 
@@ -88,10 +124,11 @@ class CustomFolder:
     id: str
     path: str
     mode: str
+    description: str = ""
 
     @property
     def label(self) -> str:
-        return f"{self.path} — {dict(MODES)[self.mode]}"
+        return f"{describe_path(self.path, self.description)} — {dict(MODES)[self.mode]}"
 
     @classmethod
     def read(cls, data) -> "CustomFolder":
@@ -102,10 +139,10 @@ class CustomFolder:
                 or not isinstance(path, str) or not re.match(r"[A-Za-z]:[\\/].", path)
                 or not isinstance(mode, str) or mode not in dict(MODES)):
             raise ValueError("Invalid custom folder")
-        return cls(key, path, mode)
+        return cls(key, path, mode, read_description(data))
 
     def to_json(self) -> dict:
-        return {"id": self.id, "path": self.path, "mode": self.mode}
+        return {"id": self.id, "path": self.path, "mode": self.mode, "description": self.description}
 
 
 @dataclass(frozen=True)
@@ -139,13 +176,13 @@ class Schedule:
     automatic: Selection = Selection()
     custom: tuple[CustomFolder, ...] = ()
     hidden: tuple[str, ...] = ()
-    exclusions: tuple[str, ...] = ()
+    exclusions: tuple[ExcludedPath, ...] = ()
 
     @classmethod
     def starting_at(cls, key: str, now: float,
                     manual: Selection, automatic: Selection,
                     custom: tuple[CustomFolder, ...] = (), hidden: tuple[str, ...] = (),
-                    exclusions: tuple[str, ...] = ()) -> "Schedule":
+                    exclusions: tuple[ExcludedPath, ...] = ()) -> "Schedule":
         return cls(key, BY_KEY[key].after(now), manual, automatic, custom, hidden, exclusions)
 
     @classmethod
@@ -196,7 +233,7 @@ class Schedule:
                     "automatic": self.automatic.to_json(),
                     "customFolders": [folder.to_json() for folder in self.custom],
                     "hiddenTargets": self.hidden,
-                    "exclusions": self.exclusions,
+                    "exclusions": [item.to_json() for item in self.exclusions],
                 }, file)
             os.replace(temporary, path)
         finally:

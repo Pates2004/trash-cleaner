@@ -2,13 +2,16 @@ using System.Text.Json.Serialization;
 
 namespace TrashCleaner;
 
-internal sealed record CustomFolder(string Id, string Path, string Mode)
+internal sealed record CustomFolder(string Id, string Path, string Mode, string? Description = null)
 {
     public const string All = "all";
     public const string Folders = "folders";
 
     [JsonIgnore]
-    public string Label => $"{Path} — {ModeLabel(Mode)}";
+    public string Label => $"{DescribePath(Path, Description)} — {ModeLabel(Mode)}";
+
+    internal static string DescribePath(string path, string? description) =>
+        string.IsNullOrWhiteSpace(description) ? path : $"{description} — {path}";
 
     public static string ModeLabel(string mode) => mode == All
         ? "Cała zawartość" : "Tylko zawartość podfolderów";
@@ -19,7 +22,7 @@ internal sealed record CustomFolder(string Id, string Path, string Mode)
             || !Guid.TryParseExact(folder.Id[7..], "N", out _) || folder.Mode is not (All or Folders))
             throw new InvalidDataException("Nieprawidłowy wpis własnego katalogu.");
 
-        return folder with { Path = Normalize(folder.Path) };
+        return folder with { Path = Normalize(folder.Path), Description = folder.Description?.Trim() };
     }
 
     public static string Normalize(string path)

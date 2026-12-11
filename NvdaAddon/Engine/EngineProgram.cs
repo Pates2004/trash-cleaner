@@ -73,7 +73,7 @@ internal static class EngineProgram
             CleanupTargets.ValidateAge(payload.MinimumAgeDays))
         {
             CustomFolders = folders,
-            Exclusions = CleanupExclusions.Read(payload.Exclusions),
+            Exclusions = CleanupExclusions.Read((payload.Exclusions ?? []).Select(path => new ExcludedPath(path))),
             HiddenTargets = CleanupTargets.Parse(payload.HiddenTargets ?? [])
         };
     }

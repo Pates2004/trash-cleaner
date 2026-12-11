@@ -4,7 +4,7 @@ import subprocess
 from threading import Event, Lock, Thread
 from typing import Callable
 
-from .schedule import CustomFolder, Selection, is_location_id
+from .schedule import CustomFolder, ExcludedPath, Selection, is_location_id
 
 
 def request_engine(executable: Path, argument: str, data=None):
@@ -43,7 +43,7 @@ class Operation:
         preview: Callable,
         finished: Callable,
         custom: tuple[CustomFolder, ...] = (),
-        exclusions: tuple[str, ...] = (),
+        exclusions: tuple[ExcludedPath, ...] = (),
         hidden: tuple[str, ...] = (),
     ):
         self.mode = mode
@@ -52,7 +52,7 @@ class Operation:
         self._preview = preview
         self._finished = finished
         self._custom = tuple(folder for folder in custom if folder.id in selection.targets)
-        self._exclusions = exclusions
+        self._exclusions = tuple(item.path for item in exclusions)
         self._hidden = hidden
         self._lock = Lock()
         self._process = None

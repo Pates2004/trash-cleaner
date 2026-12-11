@@ -27,7 +27,9 @@ Obie paczki są w [wydaniach GitHub](https://github.com/Pates2004/trash-cleaner/
 
 Na liście użyj strzałek i spacji, aby zmienić zaznaczenie. Delete usuwa wskazaną pozycję z ustawień. **Usuń wszystkie** opróżnia listę, a **Przywróć fabryczne** odtwarza listę i domyślne zaznaczenia. W NVDA obie listy dzielą pozycje, a ich zaznaczenia są niezależne. Nowy własny folder jest zaznaczony dla skrótów.
 
-W **Wyjątkach…** wpisz ścieżkę lub użyj przycisku wyboru pliku albo folderu. Przykładowo dodaj `C:\krowa\krowa.txt` i `C:\krowa\wielka krowa`, żeby zachować plik oraz cały podfolder podczas czyszczenia `C:\krowa`. Wyjątki obowiązują przy czyszczeniu ręcznym i automatycznym.
+W **Wyjątkach…** wybierz **Dodaj wyjątek…**. Wpisz ścieżkę lub użyj **Przeglądaj…**, aby wskazać plik albo folder. Przykładowo dodaj `C:\krowa\krowa.txt` i `C:\krowa\wielka krowa`, żeby zachować plik oraz cały podfolder podczas czyszczenia `C:\krowa`. Wyjątki obowiązują przy czyszczeniu ręcznym i automatycznym.
+
+W oknach dodawania własnego folderu i wyjątku możesz opcjonalnie wpisać **Opis**. Lista wyświetla go przed ścieżką. Opis istniejącego wpisu zmienisz przez **Edytuj folder…** lub **Edytuj wyjątek…**.
 
 Czyszczenie usuwa dane trwale. Silnik pomija brakujące lokalizacje oraz dowiązania i inne punkty ponownej analizy. Jeśli plan jest pusty, wyświetla „Brak rzeczy do usunięcia”. Podsumowanie podaje łączne liczby i rozmiar, a pole szczegółów zawiera rozbicie na lokalizacje i uwagi.
 
