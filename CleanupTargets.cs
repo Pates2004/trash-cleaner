@@ -113,7 +113,8 @@ internal static class CleanupTargets
             string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(group.Key.ToUpperInvariant())));
             CleanupTarget option = new($"loc:{hash}", $"{category.Label} — {location.Path}")
             {
-                Categories = [.. group.Select(item => item.option.Id).Distinct(StringComparer.Ordinal)]
+                Categories = [.. group.Select(item => item.option.Id).Distinct(StringComparer.Ordinal)],
+                Default = group.Any(item => item.option.Default)
             };
             yield return new(option, location);
         }
@@ -140,6 +141,8 @@ internal static class CleanupTargets
             {
                 continue;
             }
+            if (temp.Path.Equals(@"C:\Temp", StringComparison.OrdinalIgnoreCase))
+                continue;
             yield return temp.Location();
         }
     }
